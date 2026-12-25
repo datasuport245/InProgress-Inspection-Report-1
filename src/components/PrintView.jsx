@@ -1,4 +1,5 @@
 import YuLogo from "./YuLogo";
+import { isSettingOutOfSpec } from "../utils/specCheck";
 
 const ROWS_PER_PAGE = 11;
 
@@ -275,12 +276,17 @@ export default function PrintView({ form }) {
                 <tr key={rIdx}>
                   {row.map((val, cIdx) => {
                     const isCentered = cIdx === 0 || (cIdx >= 6 && cIdx <= 18);
+                    const outOfSpec = isSettingOutOfSpec(row, cIdx);
                     return (
                       <td
                         key={cIdx}
                         className={`${cell} px-1 py-1 min-h-[22px] h-[22px] text-[9px] leading-[1.15] ${
                           isCentered ? "text-center" : "text-left"
                         } ${cIdx === 0 ? "font-bold" : ""} ${
+                          outOfSpec
+                            ? "bg-orange-200 text-orange-950 font-bold print-exact"
+                            : ""
+                        } ${
                           cIdx === 18 && val === "OK"
                             ? "font-bold text-emerald-900"
                             : cIdx === 18 && val === "Not OK"

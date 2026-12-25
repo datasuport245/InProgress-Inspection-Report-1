@@ -4,6 +4,7 @@ import { db } from "./firebase";
 import { fetchSheetCsv } from "./utils/csvParser";
 import PrintView from "./components/PrintView";
 import YuLogo from "./components/YuLogo";
+import { isSettingOutOfSpec } from "./utils/specCheck";
 
 const DEFAULT_ROW_COUNT = 10;
 const TOTAL_COLS = 20;
@@ -376,7 +377,6 @@ export default function App() {
       partNumber: ypNo,
       machineInfo: String(issue["MACHINE NO"] ?? ""),
       operationName: process1,
-      operatorName: process1 || prev.operatorName,
       operationTitle: matchedOp || prev.operationTitle,
       reportDate: parsedSetting.date || prev.reportDate || getTodayDateInput(),
       settingDateTime: parsedSetting.dateTime || prev.settingDateTime,
@@ -737,8 +737,8 @@ export default function App() {
       <PrintView form={form} />
 
       {/* Full-Width Sheet Container (screen only) */}
-      <main className="flex-1 w-full p-2 sm:p-3 overflow-x-auto print:hidden">
-        <div className="bg-white rounded-md border border-slate-300 shadow-sm w-full min-w-[1180px] overflow-visible print:rounded-none print:border-0 print:shadow-none print:min-w-0">
+      <main className="flex-1 w-full p-2 sm:p-3 overflow-x-auto [-webkit-overflow-scrolling:touch] print:hidden">
+        <div className="bg-white rounded-md border border-slate-300 shadow-sm w-full min-w-[1380px] overflow-visible">
           <table className="w-full border-collapse table-fixed text-[11px] leading-[1.2] border-[1.5px] border-slate-900">
             <colgroup>
               {COL_WIDTHS.map((widthClass, idx) => (
@@ -755,11 +755,11 @@ export default function App() {
 
                 <td colSpan={11} rowSpan={3} className={`${cellBorder} text-center px-3 py-1 bg-white`}>
                   {/* Screen editable title */}
-                  <div className="font-['Trebuchet_MS',Arial,Helvetica,sans-serif] text-[24px] lg:text-[26px] font-extrabold tracking-[0.5px] text-slate-950 flex items-center justify-center gap-0.5 print:hidden">
+                  <div className="font-['Trebuchet_MS',Arial,Helvetica,sans-serif] text-[19px] xl:text-[24px] font-extrabold tracking-[0.4px] text-slate-950 flex items-center justify-center flex-nowrap whitespace-nowrap gap-0.5 print:hidden">
                     <span>INPROCESS INSPECTION REPORT (</span>
                     <input
                       type="text"
-                      className="w-[215px] text-center bg-transparent border-0 border-b border-dashed border-slate-300 outline-none font-inherit text-inherit tracking-inherit focus:border-blue-600 focus:bg-blue-50"
+                      className="w-[165px] xl:w-[215px] text-center bg-transparent border-0 border-b border-dashed border-slate-300 outline-none font-inherit text-inherit tracking-inherit focus:border-blue-600 focus:bg-blue-50"
                       value={form.operationTitle}
                       onChange={(e) => updateField("operationTitle", e.target.value)}
                       aria-label="Operation title"
@@ -786,7 +786,7 @@ export default function App() {
                   <input
                     type="date"
                     id="reportDate"
-                    className="w-full text-[10px] font-medium text-center border border-slate-300 rounded bg-white px-0.5 py-0.5 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-300 print:hidden"
+                    className="w-full text-[9px] font-medium text-center border border-slate-300 rounded bg-white px-0 py-0.5 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-300 print:hidden"
                     value={form.reportDate}
                     onChange={(e) => updateField("reportDate", e.target.value)}
                   />
@@ -1215,10 +1215,22 @@ export default function App() {
                     const isCentered =
                       colIndex === 0 || (colIndex >= 6 && colIndex <= 17);
                     const isWrapTextCol =
-                      colIndex >= 1 && colIndex <= 5 || colIndex === 19;
+                      (colIndex >= 1 && colIndex <= 5) || colIndex === 19;
+                    const outOfSpec = isSettingOutOfSpec(row, colIndex);
+                    const outOfSpecClass = outOfSpec
+                      ? "bg-orange-200 text-orange-950 font-bold"
+                      : "";
 
                     return (
-                      <td key={colIndex} className={cellBorder}>
+                      <td
+                        key={colIndex}
+                        className={`${cellBorder} ${outOfSpec ? "bg-orange-200 print-exact" : ""}`}
+                        title={
+                          outOfSpec
+                            ? `Out of spec (Min: ${row[2] || "-"}, Max: ${row[3] || "-"})`
+                            : undefined
+                        }
+                      >
                         {colIndex === 18 ? (
                           isEditMode ? (
                             <select
@@ -1253,7 +1265,9 @@ export default function App() {
                           )
                         ) : !isEditMode ? (
                           <div
-                            className={`w-full min-h-[30px] print:min-h-[20px] flex items-center px-1.5 py-1 text-[10.5px] print:text-[9.5px] leading-[1.25] whitespace-normal break-words text-slate-950 ${
+                            className={`w-full min-h-[30px] print:min-h-[20px] flex items-center px-1.5 py-1 text-[10.5px] print:text-[9.5px] leading-[1.25] whitespace-normal break-words ${
+                              outOfSpecClass || "text-slate-950"
+                            } ${
                               isCentered ? "justify-center text-center" : "text-left"
                             } ${colIndex === 0 ? "font-semibold" : ""}`}
                           >
@@ -1277,7 +1291,7 @@ export default function App() {
                             type="text"
                             className={`${baseInput} h-full min-h-[30px] print:min-h-[20px] ${
                               isCentered ? "text-center" : ""
-                            } ${colIndex === 0 ? "font-semibold" : ""}`}
+                            } ${colIndex === 0 ? "font-semibold" : ""} ${outOfSpecClass}`}
                             value={cell}
                             onChange={(e) => updateCell(rowIndex, colIndex, e.target.value)}
                             onKeyDown={(e) => handleGridKeyDown(e, rowIndex, colIndex)}
