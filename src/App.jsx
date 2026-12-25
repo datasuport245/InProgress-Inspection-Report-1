@@ -1,11 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { collection, doc, getDoc, getDocs, runTransaction, setDoc } from "firebase/firestore";
 import { db } from "./firebase";
+import { fetchSheetCsv } from "./utils/csvParser";
+import PrintView from "./components/PrintView";
+import YuLogo from "./components/YuLogo";
 
 const DEFAULT_ROW_COUNT = 10;
 const TOTAL_COLS = 20;
 const REPORTS_COLLECTION = "INSPECTION REPORTS";
 const COUNTER_DOC_PATH = ["_counters", "inspectionReports"];
+const PART_DETAILS_CSV_URL = import.meta.env.VITE_PART_DETAILS_CSV_URL || "";
+const ISSUE_DETAILS_CSV_URL = import.meta.env.VITE_ISSUE_DETAILS_CSV_URL || "";
 
 // 20 columns summing to exactly 100.0%
 const COL_WIDTHS = [
@@ -54,6 +59,18 @@ const getTodayDateInput = () => {
   const mm = String(now.getMonth() + 1).padStart(2, "0");
   const dd = String(now.getDate()).padStart(2, "0");
   return `${yyyy}-${mm}-${dd}`;
+};
+
+const formatDatePrint = (val) => {
+  if (!val) return "";
+  const m = String(val).match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return m ? `${m[3]}-${m[2]}-${m[1]}` : String(val);
+};
+
+const formatDateTimePrint = (val) => {
+  if (!val) return "";
+  const m = String(val).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}:\d{2})/);
+  return m ? `${m[3]}-${m[2]}-${m[1]} ${m[4]}` : String(val);
 };
 
 // Parse Excel-formatted "M/D/YYYY H:MM(:SS)" into HTML date & datetime-local values
@@ -145,60 +162,84 @@ export default function App() {
     window.__irToastTimer = window.setTimeout(() => setToast(null), 3200);
   };
 
-  // Load ISSUE DETAILS, PART DETAILS, and existing saved IR numbers once on mount
-  useEffect(() => {
-    let active = true;
-    async function loadData() {
-      setDbLoading(true);
-      try {
-        const [issueSnap, partSnap, reportSnap, counterSnap] = await Promise.all([
-          getDocs(collection(db, "ISSUE DETAILS")),
-          getDocs(collection(db, "PART DETAILS")),
-          getDocs(collection(db, REPORTS_COLLECTION)),
-          getDoc(doc(db, COUNTER_DOC_PATH[0], COUNTER_DOC_PATH[1])),
-        ]);
-
-        if (!active) return;
-
-        const issues = issueSnap.docs
+  // Load live Google Sheet CSV (with automatic Firestore fallback) + saved IR counter
+  const loadData = useCallback(async (isManualSync = false) => {
+    setDbLoading(true);
+    try {
+      const fetchIssues = async () => {
+        if (ISSUE_DETAILS_CSV_URL) {
+          try {
+            const csvRows = await fetchSheetCsv(ISSUE_DETAILS_CSV_URL);
+            if (csvRows.length > 0 && "LOT NO" in csvRows[0]) {
+              return csvRows;
+            }
+          } catch (err) {
+            console.warn("ISSUE DETAILS CSV failed, falling back to Firestore:", err);
+          }
+        }
+        const issueSnap = await getDocs(collection(db, "ISSUE DETAILS"));
+        return issueSnap.docs
           .map((d) => ({ id: d.id, ...d.data() }))
           .sort((a, b) => (a._rowIndex ?? 0) - (b._rowIndex ?? 0));
+      };
 
-        const parts = partSnap.docs
+      const fetchParts = async () => {
+        if (PART_DETAILS_CSV_URL) {
+          try {
+            const csvRows = await fetchSheetCsv(PART_DETAILS_CSV_URL);
+            if (csvRows.length > 0 && "Y.P./NPD NUMBER" in csvRows[0]) {
+              return csvRows;
+            }
+          } catch (err) {
+            console.warn("PART DETAILS CSV failed, falling back to Firestore:", err);
+          }
+        }
+        const partSnap = await getDocs(collection(db, "PART DETAILS"));
+        return partSnap.docs
           .map((d) => ({ id: d.id, ...d.data() }))
           .sort((a, b) => (a._rowIndex ?? 0) - (b._rowIndex ?? 0));
+      };
 
-        const irIds = reportSnap.docs
-          .map((d) => d.id)
-          .filter((id) => parseIrNumber(id) > 0)
-          .sort((a, b) => parseIrNumber(a) - parseIrNumber(b));
+      const [issues, parts, reportSnap, counterSnap] = await Promise.all([
+        fetchIssues(),
+        fetchParts(),
+        getDocs(collection(db, REPORTS_COLLECTION)),
+        getDoc(doc(db, COUNTER_DOC_PATH[0], COUNTER_DOC_PATH[1])),
+      ]);
 
-        setIssueDetails(issues);
-        setPartDetails(parts);
-        setSavedIrList(irIds);
+      const irIds = reportSnap.docs
+        .map((d) => d.id)
+        .filter((id) => parseIrNumber(id) > 0)
+        .sort((a, b) => parseIrNumber(a) - parseIrNumber(b));
 
-        const maxSavedNum = irIds.reduce((max, id) => Math.max(max, parseIrNumber(id)), 0);
-        const counterNum = counterSnap.exists()
-          ? Number(counterSnap.data()?.lastNumber ?? 0)
-          : 0;
-        const nextIr = formatIrNumber(Math.max(maxSavedNum, counterNum) + 1);
-        setForm((prev) => ({
-          ...prev,
-          inspectionReportNo: prev.lotNumber ? prev.inspectionReportNo : nextIr,
-        }));
-      } catch (err) {
-        console.error("Failed to load Firestore data:", err);
-        showToast("Firestore load error — check console/rules", "error");
-      } finally {
-        if (active) setDbLoading(false);
+      setIssueDetails(issues);
+      setPartDetails(parts);
+      setSavedIrList(irIds);
+
+      const maxSavedNum = irIds.reduce((max, id) => Math.max(max, parseIrNumber(id)), 0);
+      const counterNum = counterSnap.exists()
+        ? Number(counterSnap.data()?.lastNumber ?? 0)
+        : 0;
+      const nextIr = formatIrNumber(Math.max(maxSavedNum, counterNum) + 1);
+      setForm((prev) => ({
+        ...prev,
+        inspectionReportNo: prev.lotNumber ? prev.inspectionReportNo : nextIr,
+      }));
+
+      if (isManualSync) {
+        showToast("Sheet data synced!", "success");
       }
+    } catch (err) {
+      console.error("Failed to load data:", err);
+      showToast("Data load error — check console/rules", "error");
+    } finally {
+      setDbLoading(false);
     }
-
-    loadData();
-    return () => {
-      active = false;
-    };
   }, []);
+
+  useEffect(() => {
+    loadData(false);
+  }, [loadData]);
 
   // Close dropdowns on outside click
   useEffect(() => {
@@ -616,6 +657,15 @@ export default function App() {
         <div className="flex items-center gap-2 flex-wrap">
           <button
             type="button"
+            className="text-xs font-semibold px-2.5 py-1.5 rounded-md border border-slate-700 bg-transparent hover:bg-slate-800 text-slate-200 cursor-pointer transition-colors disabled:opacity-50"
+            onClick={() => loadData(true)}
+            disabled={dbLoading}
+            title="Refresh latest data from Google Sheet"
+          >
+            {dbLoading ? "Syncing..." : "↻ Sync"}
+          </button>
+          <button
+            type="button"
             className={`text-xs font-semibold px-3 py-1.5 rounded-md border cursor-pointer transition-colors ${
               isEditMode
                 ? "border-amber-500 bg-amber-500 hover:bg-amber-400 text-slate-950"
@@ -683,8 +733,11 @@ export default function App() {
         </div>
       )}
 
-      {/* Full-Width Sheet Container */}
-      <main className="flex-1 w-full p-2 sm:p-3 overflow-x-auto print:p-0 print:overflow-visible">
+      {/* Dedicated Multi-Page Print Layout (Header + Footer + Page No on EVERY page) */}
+      <PrintView form={form} />
+
+      {/* Full-Width Sheet Container (screen only) */}
+      <main className="flex-1 w-full p-2 sm:p-3 overflow-x-auto print:hidden">
         <div className="bg-white rounded-md border border-slate-300 shadow-sm w-full min-w-[1180px] overflow-visible print:rounded-none print:border-0 print:shadow-none print:min-w-0">
           <table className="w-full border-collapse table-fixed text-[11px] leading-[1.2] border-[1.5px] border-slate-900">
             <colgroup>
@@ -693,40 +746,29 @@ export default function App() {
               ))}
             </colgroup>
 
-            <tbody>
+            <thead className="print:table-header-group">
               {/* ROWS 1-3: TOP HEADER */}
               <tr className="h-[26px]">
                 <td colSpan={2} rowSpan={3} className={`${cellBorder} text-center p-1 bg-white`}>
-                  <svg className="w-[70px] h-[68px] block mx-auto" viewBox="0 0 100 96" aria-label="YU Logo">
-                    <polygon
-                      points="50,4 92,26 92,70 50,92 8,70 8,26"
-                      fill="none"
-                      stroke="#0f172a"
-                      strokeWidth="2.2"
-                    />
-                    <path
-                      d="M27,25 L36,25 L43,39 L50,25 L59,25 L47,48 L47,63 L39,63 L39,48 Z"
-                      fill="#0f172a"
-                    />
-                    <path
-                      d="M52,36 L60,36 L60,57 C60,62 63,65 68,65 C73,65 76,62 76,57 L76,36 L84,36 L84,57 C84,66 77,73 68,73 C59,73 52,66 52,57 Z"
-                      fill="#0f172a"
-                      transform="translate(-12, 3) scale(0.95)"
-                    />
-                  </svg>
+                  <YuLogo className="w-[70px] h-[68px] block mx-auto" />
                 </td>
 
                 <td colSpan={11} rowSpan={3} className={`${cellBorder} text-center px-3 py-1 bg-white`}>
-                  <div className="font-['Trebuchet_MS',Arial,Helvetica,sans-serif] text-[24px] lg:text-[26px] font-extrabold tracking-[0.5px] text-slate-950 flex items-center justify-center gap-0.5 print:text-[20px]">
+                  {/* Screen editable title */}
+                  <div className="font-['Trebuchet_MS',Arial,Helvetica,sans-serif] text-[24px] lg:text-[26px] font-extrabold tracking-[0.5px] text-slate-950 flex items-center justify-center gap-0.5 print:hidden">
                     <span>INPROCESS INSPECTION REPORT (</span>
                     <input
                       type="text"
-                      className="w-[215px] text-center bg-transparent border-0 border-b border-dashed border-slate-300 outline-none font-inherit text-inherit tracking-inherit focus:border-blue-600 focus:bg-blue-50 print:border-transparent print:focus:bg-transparent"
+                      className="w-[215px] text-center bg-transparent border-0 border-b border-dashed border-slate-300 outline-none font-inherit text-inherit tracking-inherit focus:border-blue-600 focus:bg-blue-50"
                       value={form.operationTitle}
                       onChange={(e) => updateField("operationTitle", e.target.value)}
                       aria-label="Operation title"
                     />
                     <span>)</span>
+                  </div>
+                  {/* Print clean single-line title */}
+                  <div className="hidden print:block font-['Trebuchet_MS',Arial,Helvetica,sans-serif] text-[18px] font-extrabold tracking-[0.4px] text-black whitespace-nowrap">
+                    INPROCESS INSPECTION REPORT ({form.operationTitle || "1st OPERATION"})
                   </div>
                 </td>
 
@@ -738,16 +780,19 @@ export default function App() {
                 </td>
 
                 <td rowSpan={3} className={`${cellBorder} text-center font-bold px-1 py-1 bg-slate-50/70 print:bg-white`}>
-                  <label htmlFor="reportDate" className="block text-[11px] font-bold mb-1">
+                  <label htmlFor="reportDate" className="block text-[11px] font-bold mb-1 print:text-[10px]">
                     Date:
                   </label>
                   <input
                     type="date"
                     id="reportDate"
-                    className="w-full text-[10px] font-medium text-center border border-slate-300 rounded bg-white px-0.5 py-0.5 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-300 print:border-0 print:bg-transparent"
+                    className="w-full text-[10px] font-medium text-center border border-slate-300 rounded bg-white px-0.5 py-0.5 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-300 print:hidden"
                     value={form.reportDate}
                     onChange={(e) => updateField("reportDate", e.target.value)}
                   />
+                  <span className="hidden print:block text-[9.5px] font-semibold text-black whitespace-nowrap">
+                    {formatDatePrint(form.reportDate)}
+                  </span>
                 </td>
 
                 <td className={`${lightShaded} font-bold text-[10.5px] text-left px-1.5 py-0.5`}>
@@ -1062,7 +1107,7 @@ export default function App() {
                 </th>
               </tr>
 
-              <tr className="h-[28px]">
+              <tr className="h-[28px] print:h-[22px]">
                 <th colSpan={5} className={`${headerShaded} font-bold text-[10.5px] leading-[1.15] px-1.5 py-0.5`}>
                   <div className="flex items-center justify-between gap-2 w-full">
                     <span className="whitespace-nowrap">Setting Time</span>
@@ -1071,8 +1116,11 @@ export default function App() {
                       value={form.settingDateTime}
                       onChange={(e) => updateField("settingDateTime", e.target.value)}
                       aria-label="Setting date and time"
-                      className="min-w-0 flex-1 max-w-[165px] text-[9.5px] font-medium border border-slate-300 rounded-[3px] bg-white px-1 py-[1px] outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-300 print:border-0 print:bg-transparent print:text-[8.5px]"
+                      className="min-w-0 flex-1 max-w-[165px] text-[9.5px] font-medium border border-slate-300 rounded-[3px] bg-white px-1 py-[1px] outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-300 print:hidden"
                     />
+                    <span className="hidden print:inline text-[8.5px] font-semibold text-black whitespace-nowrap">
+                      {formatDateTimePrint(form.settingDateTime)}
+                    </span>
                   </div>
                 </th>
                 <th colSpan={6} className={`${headerShaded} text-center font-bold text-[10.5px] leading-[1.15] px-1 py-0.5`}>
@@ -1131,20 +1179,28 @@ export default function App() {
                         value={form.inspectionDates[idx]}
                         onChange={(e) => updateInspectionDate(idx, e.target.value)}
                         aria-label={`Inspection ${idx + 1} date`}
-                        className="w-full text-[8.5px] font-medium text-center border border-slate-300 rounded-[3px] bg-white px-0.5 py-[1px] outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-300 print:border-0 print:bg-transparent print:text-[7.5px] print:p-0"
+                        className="w-full text-[8.5px] font-medium text-center border border-slate-300 rounded-[3px] bg-white px-0.5 py-[1px] outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-300 print:hidden"
                       />
                       <input
                         type="time"
                         value={form.inspectionTimes[idx]}
                         onChange={(e) => updateInspectionTime(idx, e.target.value)}
                         aria-label={`Inspection ${idx + 1} time`}
-                        className="w-full text-[8.5px] font-medium text-center border border-slate-300 rounded-[3px] bg-white px-0.5 py-[1px] outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-300 print:border-0 print:bg-transparent print:text-[7.5px] print:p-0"
+                        className="w-full text-[8.5px] font-medium text-center border border-slate-300 rounded-[3px] bg-white px-0.5 py-[1px] outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-300 print:hidden"
                       />
+                      <div className="hidden print:flex flex-col items-center leading-[1.15] text-[7.5px] font-semibold text-black">
+                        {form.inspectionDates[idx] && (
+                          <span>{formatDatePrint(form.inspectionDates[idx])}</span>
+                        )}
+                        {form.inspectionTimes[idx] && (
+                          <span>{form.inspectionTimes[idx]}</span>
+                        )}
+                      </div>
                     </div>
                   </th>
                 ))}
               </tr>
-            </tbody>
+            </thead>
 
             {/* ROWS 9+: DEFAULT 10 ROWS (AUTO-ADJUSTS ON DATA FETCH) */}
             <tbody ref={gridBodyRef}>
