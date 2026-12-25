@@ -738,7 +738,7 @@ export default function App() {
 
       {/* Full-Width Sheet Container (screen only) */}
       <main className="flex-1 w-full p-2 sm:p-3 overflow-x-auto [-webkit-overflow-scrolling:touch] print:hidden">
-        <div className="bg-white rounded-md border border-slate-300 shadow-sm w-full min-w-[1380px] overflow-visible">
+        <div className="bg-white rounded-md border border-slate-300 shadow-sm w-full min-w-345 overflow-visible">
           <table className="w-full border-collapse table-fixed text-[11px] leading-[1.2] border-[1.5px] border-slate-900">
             <colgroup>
               {COL_WIDTHS.map((widthClass, idx) => (
