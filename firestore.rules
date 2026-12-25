@@ -1,0 +1,22 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Master Part Specs & Issue Data — Read-only from app
+    // (Uses wildcard + condition because collection names contain spaces)
+    match /{collectionName}/{docId} {
+      allow read: if collectionName == "PART DETAILS"
+                  || collectionName == "ISSUE DETAILS"
+                  || collectionName == "INSPECTION REPORTS";
+
+      allow create, update: if collectionName == "INSPECTION REPORTS";
+      allow delete: if false;
+    }
+
+    // Atomic IR Number Counter (YQA-IR-01, 02, 03...)
+    match /_counters/inspectionReports {
+      allow read, create, update: if true;
+      allow delete: if false;
+    }
+  }
+}
