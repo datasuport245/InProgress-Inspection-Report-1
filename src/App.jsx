@@ -242,7 +242,7 @@ export default function App() {
     loadData(false);
   }, [loadData]);
 
-  // Close dropdowns on outside click
+  // Close dropdowns on outside click or Escape key
   useEffect(() => {
     const handleOutside = (e) => {
       if (lotBoxRef.current && !lotBoxRef.current.contains(e.target)) {
@@ -252,8 +252,26 @@ export default function App() {
         setShowIrDropdown(false);
       }
     };
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") {
+        setShowLotDropdown(false);
+        setShowIrDropdown(false);
+        const active = document.activeElement;
+        if (
+          active &&
+          ((lotBoxRef.current && lotBoxRef.current.contains(active)) ||
+            (irBoxRef.current && irBoxRef.current.contains(active)))
+        ) {
+          active.blur();
+        }
+      }
+    };
     document.addEventListener("mousedown", handleOutside);
-    return () => document.removeEventListener("mousedown", handleOutside);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", handleOutside);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
   }, []);
 
   // Filtered Lot No suggestions (searches LOT NO, YP NO, PART NAME, UNIQUEID, MACHINE NO)
