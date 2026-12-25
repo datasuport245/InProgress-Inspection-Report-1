@@ -1,0 +1,1395 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { collection, doc, getDoc, getDocs, runTransaction, setDoc } from "firebase/firestore";
+import { db } from "./firebase";
+
+const DEFAULT_ROW_COUNT = 10;
+const TOTAL_COLS = 20;
+const REPORTS_COLLECTION = "INSPECTION REPORTS";
+const COUNTER_DOC_PATH = ["_counters", "inspectionReports"];
+
+// 20 columns summing to exactly 100.0%
+const COL_WIDTHS = [
+  "w-[2.6%]", // A: Sr. No.
+  "w-[8.4%]", // B: Dimension
+  "w-[6.2%]", // C: SIZE (MIN)
+  "w-[6.2%]", // D: SIZE (MAX)
+  "w-[8.2%]", // E: INSTRUMENT
+  "w-[7.2%]", // F: SAMPLE SIZE & FREQUENCY
+  "w-[3.2%]", // G: Setting 1
+  "w-[3.2%]", // H: Setting 2
+  "w-[3.2%]", // I: Setting 3
+  "w-[3.2%]", // J: Setting 4
+  "w-[3.2%]", // K: Setting 5
+  "w-[4.4%]", // L: Insp Time 1
+  "w-[4.4%]", // M: Insp Time 2
+  "w-[4.4%]", // N: Insp Time 3
+  "w-[4.4%]", // O: Insp Time 4
+  "w-[4.4%]", // P: Insp Time 5
+  "w-[4.4%]", // Q: Insp Time 6
+  "w-[5.6%]", // R: Last Pcs Insp. By Q.A. Insp.
+  "w-[6.4%]", // S: Correct / Incorrect
+  "w-[6.8%]", // T: REMARKS
+];
+
+const createEmptyRow = () => Array(TOTAL_COLS).fill("");
+
+const normalizeKey = (val) =>
+  String(val ?? "")
+    .replace(/[\s\-_/]/g, "")
+    .toUpperCase();
+
+const formatIrNumber = (num) => `YQA-IR-${String(num).padStart(2, "0")}`;
+
+const parseIrNumber = (irStr) => {
+  const match = String(irStr ?? "")
+    .trim()
+    .toUpperCase()
+    .match(/^YQA-IR-(\d+)$/);
+  return match ? parseInt(match[1], 10) : 0;
+};
+
+const getTodayDateInput = () => {
+  const now = new Date();
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, "0");
+  const dd = String(now.getDate()).padStart(2, "0");
+  return `${yyyy}-${mm}-${dd}`;
+};
+
+// Parse Excel-formatted "M/D/YYYY H:MM(:SS)" into HTML date & datetime-local values
+const parseExcelDateTime = (raw) => {
+  const str = String(raw ?? "").trim();
+  if (!str) return { date: "", dateTime: "" };
+
+  const m = str.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
+  if (m) {
+    let year = Number(m[3]);
+    if (year < 100) year += 2000;
+    const month = String(m[1]).padStart(2, "0");
+    const day = String(m[2]).padStart(2, "0");
+    const hour = m[4] !== undefined ? String(m[4]).padStart(2, "0") : "00";
+    const minute = m[5] !== undefined ? String(m[5]).padStart(2, "0") : "00";
+    const date = `${year}-${month}-${day}`;
+    return { date, dateTime: `${date}T${hour}:${minute}` };
+  }
+
+  return { date: "", dateTime: "" };
+};
+
+const createInitialState = (irNo = "YQA-IR-01") => ({
+  inspectionReportNo: irNo,
+  operationTitle: "1st OPERATION",
+  reportDate: getTodayDateInput(),
+  partName: "",
+  partNumber: "",
+  customerName: "",
+  lotNumber: "",
+  machineInfo: "",
+  toolDieNumber: "",
+  operatorName: "",
+  operationName: "",
+  settingDateTime: "",
+  inspectionDates: Array(6).fill(""),
+  inspectionTimes: Array(6).fill(""),
+  rows: Array.from({ length: DEFAULT_ROW_COUNT }, createEmptyRow),
+  operatorSign: "",
+  qaInspSign: "",
+  qtyGood: "",
+  qtyRejected: "",
+  totalProdLeft: "",
+  totalProdRight: "",
+  stoppageReasonText: "",
+  stoppageCodes: [],
+  inspectedBy: "",
+  approvedBy: "",
+});
+
+const STOPPAGE_OPTIONS = [
+  { code: "1", label: "1. Tooling change", colSpan: 2 },
+  { code: "2", label: "2. New setting", colSpan: 3 },
+  { code: "3", label: "3. Loading wire on machine", colSpan: 5 },
+  { code: "4", label: "4. Any other problem", colSpan: 5 },
+];
+
+const cellBorder = "border border-slate-900 align-middle p-0 break-words";
+const headerShaded = `${cellBorder} bg-slate-200/80 print:bg-[#eaeaea] print-exact`;
+const lightShaded = `${cellBorder} bg-slate-100/90 print:bg-[#f5f5f5] print-exact`;
+const baseInput =
+  "w-full h-full min-h-[26px] border-0 bg-transparent outline-none text-[11.5px] text-slate-950 px-1.5 py-0.5 transition-colors focus:bg-blue-50 focus:shadow-[inset_0_0_0_1.5px_#3b82f6] print:min-h-[20px] print:text-[10px] print:focus:bg-transparent print:focus:shadow-none";
+
+export default function App() {
+  const [form, setForm] = useState(() => createInitialState("YQA-IR-01"));
+  const [isLoadedReport, setIsLoadedReport] = useState(false);
+  const [isEditMode, setIsEditMode] = useState(false);
+
+  // Firestore data caches
+  const [issueDetails, setIssueDetails] = useState([]);
+  const [partDetails, setPartDetails] = useState([]);
+  const [savedIrList, setSavedIrList] = useState([]);
+  const [dbLoading, setDbLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [toast, setToast] = useState(null);
+
+  // Searchable dropdown states
+  const [showLotDropdown, setShowLotDropdown] = useState(false);
+  const [showIrDropdown, setShowIrDropdown] = useState(false);
+
+  const gridBodyRef = useRef(null);
+  const lotBoxRef = useRef(null);
+  const irBoxRef = useRef(null);
+  const rowsBackupRef = useRef(null);
+
+  const showToast = (message, type = "info") => {
+    setToast({ message, type });
+    window.clearTimeout(window.__irToastTimer);
+    window.__irToastTimer = window.setTimeout(() => setToast(null), 3200);
+  };
+
+  // Load ISSUE DETAILS, PART DETAILS, and existing saved IR numbers once on mount
+  useEffect(() => {
+    let active = true;
+    async function loadData() {
+      setDbLoading(true);
+      try {
+        const [issueSnap, partSnap, reportSnap, counterSnap] = await Promise.all([
+          getDocs(collection(db, "ISSUE DETAILS")),
+          getDocs(collection(db, "PART DETAILS")),
+          getDocs(collection(db, REPORTS_COLLECTION)),
+          getDoc(doc(db, COUNTER_DOC_PATH[0], COUNTER_DOC_PATH[1])),
+        ]);
+
+        if (!active) return;
+
+        const issues = issueSnap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => (a._rowIndex ?? 0) - (b._rowIndex ?? 0));
+
+        const parts = partSnap.docs
+          .map((d) => ({ id: d.id, ...d.data() }))
+          .sort((a, b) => (a._rowIndex ?? 0) - (b._rowIndex ?? 0));
+
+        const irIds = reportSnap.docs
+          .map((d) => d.id)
+          .filter((id) => parseIrNumber(id) > 0)
+          .sort((a, b) => parseIrNumber(a) - parseIrNumber(b));
+
+        setIssueDetails(issues);
+        setPartDetails(parts);
+        setSavedIrList(irIds);
+
+        const maxSavedNum = irIds.reduce((max, id) => Math.max(max, parseIrNumber(id)), 0);
+        const counterNum = counterSnap.exists()
+          ? Number(counterSnap.data()?.lastNumber ?? 0)
+          : 0;
+        const nextIr = formatIrNumber(Math.max(maxSavedNum, counterNum) + 1);
+        setForm((prev) => ({
+          ...prev,
+          inspectionReportNo: prev.lotNumber ? prev.inspectionReportNo : nextIr,
+        }));
+      } catch (err) {
+        console.error("Failed to load Firestore data:", err);
+        showToast("Firestore load error — check console/rules", "error");
+      } finally {
+        if (active) setDbLoading(false);
+      }
+    }
+
+    loadData();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Close dropdowns on outside click
+  useEffect(() => {
+    const handleOutside = (e) => {
+      if (lotBoxRef.current && !lotBoxRef.current.contains(e.target)) {
+        setShowLotDropdown(false);
+      }
+      if (irBoxRef.current && !irBoxRef.current.contains(e.target)) {
+        setShowIrDropdown(false);
+      }
+    };
+    document.addEventListener("mousedown", handleOutside);
+    return () => document.removeEventListener("mousedown", handleOutside);
+  }, []);
+
+  // Filtered Lot No suggestions (searches LOT NO, YP NO, PART NAME, UNIQUEID, MACHINE NO)
+  const filteredLots = useMemo(() => {
+    const q = form.lotNumber.trim().toLowerCase();
+    const list = q
+      ? issueDetails.filter((item) => {
+          const lot = String(item["LOT NO"] ?? "").toLowerCase();
+          const yp = String(item["YP NO"] ?? "").toLowerCase();
+          const part = String(item["PART NAME"] ?? "").toLowerCase();
+          const uid = String(item["UNIQUEID"] ?? "").toLowerCase();
+          const machine = String(item["MACHINE NO"] ?? "").toLowerCase();
+          return (
+            lot.includes(q) ||
+            yp.includes(q) ||
+            part.includes(q) ||
+            uid.includes(q) ||
+            machine.includes(q)
+          );
+        })
+      : issueDetails;
+    return list.slice(0, 40);
+  }, [form.lotNumber, issueDetails]);
+
+  // Filtered saved IR numbers
+  const filteredIrs = useMemo(() => {
+    const q = form.inspectionReportNo.trim().toUpperCase();
+    if (!q) return savedIrList;
+    return savedIrList.filter((id) => id.toUpperCase().includes(q));
+  }, [form.inspectionReportNo, savedIrList]);
+
+  const updateField = (field, value) => {
+    setForm((prev) => ({ ...prev, [field]: value }));
+  };
+
+  const updateInspectionDate = (index, value) => {
+    setForm((prev) => {
+      const next = [...prev.inspectionDates];
+      next[index] = value;
+      return { ...prev, inspectionDates: next };
+    });
+  };
+
+  const updateInspectionTime = (index, value) => {
+    setForm((prev) => {
+      const next = [...prev.inspectionTimes];
+      next[index] = value;
+      return { ...prev, inspectionTimes: next };
+    });
+  };
+
+  const updateCell = (rowIndex, colIndex, value) => {
+    setForm((prev) => {
+      const nextRows = prev.rows.map((row, r) =>
+        r === rowIndex ? row.map((cell, c) => (c === colIndex ? value : cell)) : row
+      );
+      return { ...prev, rows: nextRows };
+    });
+  };
+
+  const toggleStoppageCode = (code) => {
+    setForm((prev) => {
+      const exists = prev.stoppageCodes.includes(code);
+      const stoppageCodes = exists
+        ? prev.stoppageCodes.filter((c) => c !== code)
+        : [...prev.stoppageCodes, code];
+      return { ...prev, stoppageCodes };
+    });
+  };
+
+  // Select a Lot No from Firestore ISSUE DETAILS and auto-fill header + PART DETAILS rows
+  const handleSelectLot = (issue) => {
+    const ypNo = String(issue["YP NO"] ?? "").trim();
+    const process1 = String(issue["PROCESS-1"] ?? "").trim();
+    const ypNorm = normalizeKey(ypNo);
+    const procNorm = normalizeKey(process1);
+
+    // Match PART DETAILS rows by Y.P./NPD NUMBER
+    const allMatches = ypNorm
+      ? partDetails.filter((p) => {
+          const pYpNorm = normalizeKey(p["Y.P./NPD NUMBER"]);
+          return pYpNorm && (pYpNorm.includes(ypNorm) || ypNorm.includes(pYpNorm));
+        })
+      : [];
+
+    // Prefer rows matching PROCESS-1 when available
+    const processMatches =
+      procNorm && allMatches.length > 0
+        ? allMatches.filter((p) => {
+            const pProcNorm = normalizeKey(p["PROCESS"]);
+            return pProcNorm && (pProcNorm.includes(procNorm) || procNorm.includes(pProcNorm));
+          })
+        : [];
+
+    const finalMatches = processMatches.length > 0 ? processMatches : allMatches;
+
+    const autoRows =
+      finalMatches.length > 0
+        ? finalMatches.map((p, idx) => {
+            const row = createEmptyRow();
+            row[0] = String(p["SR. NO"] ?? idx + 1);
+            row[1] = String(p["DIMENSION"] ?? "");
+            row[2] = String(p["SIZE (MIN)"] ?? "");
+            row[3] = String(p["SIZE (MAX)"] ?? "");
+            row[4] = String(p["INSTRUMENT"] ?? "");
+            row[5] = String(p["SAMPLE SIZE & FREQUENCY"] ?? "");
+            return row;
+          })
+        : Array.from({ length: DEFAULT_ROW_COUNT }, createEmptyRow);
+
+    const matchedOp = finalMatches[0]?.["OPERATION"]
+      ? String(finalMatches[0]["OPERATION"])
+      : "";
+
+    const parsedSetting = parseExcelDateTime(issue["SETTING DATE"]);
+
+    setForm((prev) => ({
+      ...prev,
+      lotNumber: String(issue["LOT NO"] ?? ""),
+      partName: String(issue["PART NAME"] ?? ""),
+      partNumber: ypNo,
+      machineInfo: String(issue["MACHINE NO"] ?? ""),
+      operationName: process1,
+      operatorName: process1 || prev.operatorName,
+      operationTitle: matchedOp || prev.operationTitle,
+      reportDate: parsedSetting.date || prev.reportDate || getTodayDateInput(),
+      settingDateTime: parsedSetting.dateTime || prev.settingDateTime,
+      rows: autoRows,
+    }));
+
+    setIsEditMode(false);
+    setShowLotDropdown(false);
+
+    if (finalMatches.length > 0) {
+      showToast(
+        `Loaded ${finalMatches.length} dimension rows for Lot ${issue["LOT NO"]}`,
+        "success"
+      );
+    } else {
+      showToast(
+        `Lot loaded, but no PART DETAILS found for ${ypNo}`,
+        "warning"
+      );
+    }
+  };
+
+  // Load a saved report by Inspection Report No. (e.g. YQA-IR-01)
+  const handleLoadReport = async (irIdRaw) => {
+    const irId = String(irIdRaw ?? "").trim().toUpperCase();
+    if (!irId) return;
+
+    try {
+      const snap = await getDoc(doc(db, REPORTS_COLLECTION, irId));
+      if (!snap.exists()) {
+        showToast(`No saved report found for ${irId}`, "warning");
+        return;
+      }
+
+      const data = snap.data();
+      // Firestore doesn't allow nested arrays directly — we store rows as array of objects
+      const restoredRows = Array.isArray(data.rows)
+        ? data.rows.map((r) => {
+            if (Array.isArray(r)) return r;
+            const arr = createEmptyRow();
+            for (let i = 0; i < TOTAL_COLS; i++) {
+              arr[i] = r[`c${i}`] ?? "";
+            }
+            return arr;
+          })
+        : Array.from({ length: DEFAULT_ROW_COUNT }, createEmptyRow);
+
+      setForm({
+        ...createInitialState(irId),
+        ...data,
+        inspectionReportNo: irId,
+        rows: restoredRows,
+      });
+      setIsLoadedReport(true);
+      setIsEditMode(false);
+      setShowIrDropdown(false);
+      showToast(`Loaded saved report ${irId}`, "success");
+    } catch (err) {
+      console.error("Failed to load report:", err);
+      showToast(`Error loading ${irId}`, "error");
+    }
+  };
+
+  // Save current report to Firestore.
+  // For NEW reports, uses an atomic Firestore transaction counter so 15-20+
+  // concurrent operators NEVER get a duplicate YQA-IR-XX number or overwrite each other.
+  const handleSaveReport = async () => {
+    setSaving(true);
+    try {
+      const rowsObjects = form.rows.map((row) => {
+        const obj = {};
+        row.forEach((cell, idx) => {
+          obj[`c${idx}`] = String(cell ?? "");
+        });
+        return obj;
+      });
+
+      const basePayload = {
+        ...form,
+        rows: rowsObjects,
+        updatedAt: new Date().toISOString(),
+      };
+
+      let savedIrId = "";
+
+      if (isLoadedReport) {
+        // Updating an already-loaded/saved report keeps its exact IR No.
+        savedIrId = form.inspectionReportNo.trim().toUpperCase();
+        await setDoc(doc(db, REPORTS_COLLECTION, savedIrId), {
+          ...basePayload,
+          inspectionReportNo: savedIrId,
+        });
+      } else {
+        // Creating a brand-new report: atomically reserve the next unique IR No.
+        const counterRef = doc(db, COUNTER_DOC_PATH[0], COUNTER_DOC_PATH[1]);
+        const fallbackMax = savedIrList.reduce(
+          (max, id) => Math.max(max, parseIrNumber(id)),
+          0
+        );
+
+        savedIrId = await runTransaction(db, async (transaction) => {
+          const counterSnap = await transaction.get(counterRef);
+          const currentLast = counterSnap.exists()
+            ? Number(counterSnap.data()?.lastNumber ?? 0)
+            : fallbackMax;
+
+          let nextNumber = Math.max(currentLast, fallbackMax) + 1;
+          let candidateId = formatIrNumber(nextNumber);
+
+          // Safety check in case a report doc already exists manually
+          let candidateRef = doc(db, REPORTS_COLLECTION, candidateId);
+          let candidateSnap = await transaction.get(candidateRef);
+          while (candidateSnap.exists()) {
+            nextNumber += 1;
+            candidateId = formatIrNumber(nextNumber);
+            candidateRef = doc(db, REPORTS_COLLECTION, candidateId);
+            candidateSnap = await transaction.get(candidateRef);
+          }
+
+          transaction.set(counterRef, { lastNumber: nextNumber }, { merge: true });
+          transaction.set(candidateRef, {
+            ...basePayload,
+            inspectionReportNo: candidateId,
+            createdAt: new Date().toISOString(),
+          });
+
+          return candidateId;
+        });
+      }
+
+      setSavedIrList((prev) => {
+        const set = new Set([...prev, savedIrId]);
+        return Array.from(set).sort((a, b) => parseIrNumber(a) - parseIrNumber(b));
+      });
+      setForm((prev) => ({ ...prev, inspectionReportNo: savedIrId }));
+      setIsLoadedReport(true);
+      showToast(
+        isLoadedReport ? `Updated ${savedIrId}!` : `Saved as ${savedIrId}!`,
+        "success"
+      );
+    } catch (err) {
+      console.error("Save failed:", err);
+      showToast("Save failed — check Firestore rules", "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleEditMode = () => {
+    if (!isEditMode) {
+      rowsBackupRef.current = form.rows.map((r) => [...r]);
+      setIsEditMode(true);
+    } else {
+      const prevRows = rowsBackupRef.current;
+      const hasChanges =
+        prevRows && JSON.stringify(prevRows) !== JSON.stringify(form.rows);
+      rowsBackupRef.current = null;
+      setIsEditMode(false);
+      if (hasChanges) {
+        showToast("Changes updated", "success");
+      }
+    }
+  };
+
+  const handleCancelEdit = () => {
+    if (rowsBackupRef.current) {
+      setForm((prev) => ({ ...prev, rows: rowsBackupRef.current }));
+      rowsBackupRef.current = null;
+    }
+    setIsEditMode(false);
+    showToast("Changes cancelled", "error");
+  };
+
+  const handleAddRow = () => {
+    if (!isEditMode) {
+      rowsBackupRef.current = form.rows.map((r) => [...r]);
+    }
+    setForm((prev) => ({
+      ...prev,
+      rows: [...prev.rows, createEmptyRow()],
+    }));
+    setIsEditMode(true);
+  };
+
+  const handleNewReport = () => {
+    if (!window.confirm("Start a new blank inspection report?")) return;
+    const maxNum = savedIrList.reduce((max, id) => Math.max(max, parseIrNumber(id)), 0);
+    rowsBackupRef.current = null;
+    setIsLoadedReport(false);
+    setIsEditMode(false);
+    setForm(createInitialState(formatIrNumber(maxNum + 1)));
+  };
+
+  const handleClearFormByLot = () => {
+    const maxNum = savedIrList.reduce((max, id) => Math.max(max, parseIrNumber(id)), 0);
+    rowsBackupRef.current = null;
+    setIsLoadedReport(false);
+    setIsEditMode(false);
+    setShowLotDropdown(false);
+    setForm(createInitialState(formatIrNumber(maxNum + 1)));
+    showToast("Form cleared", "error");
+  };
+
+  const handlePrint = () => {
+    window.print();
+  };
+
+  const handleFillNow = (index) => {
+    const now = new Date();
+    const yyyy = now.getFullYear();
+    const mm = String(now.getMonth() + 1).padStart(2, "0");
+    const dd = String(now.getDate()).padStart(2, "0");
+    const hh = String(now.getHours()).padStart(2, "0");
+    const min = String(now.getMinutes()).padStart(2, "0");
+    updateInspectionDate(index, `${yyyy}-${mm}-${dd}`);
+    updateInspectionTime(index, `${hh}:${min}`);
+  };
+
+  // Excel-style arrow / Enter navigation inside the inspection table
+  const handleGridKeyDown = (event, rowIndex, colIndex) => {
+    const tbody = gridBodyRef.current;
+    if (!tbody) return;
+
+    const target = event.target;
+    let nextRow = rowIndex;
+    let nextCol = colIndex;
+
+    if (event.key === "ArrowDown" || (event.key === "Enter" && !event.shiftKey)) {
+      nextRow = Math.min(form.rows.length - 1, rowIndex + 1);
+    } else if (event.key === "ArrowUp" || (event.key === "Enter" && event.shiftKey)) {
+      nextRow = Math.max(0, rowIndex - 1);
+    } else if (
+      event.key === "ArrowRight" &&
+      target.tagName === "INPUT" &&
+      target.selectionStart === target.value.length
+    ) {
+      nextCol = Math.min(TOTAL_COLS - 1, colIndex + 1);
+    } else if (
+      event.key === "ArrowLeft" &&
+      target.tagName === "INPUT" &&
+      target.selectionStart === 0
+    ) {
+      nextCol = Math.max(0, colIndex - 1);
+    } else {
+      return;
+    }
+
+    if (nextRow !== rowIndex || nextCol !== colIndex) {
+      event.preventDefault();
+      const rowEl = tbody.children[nextRow];
+      const control = rowEl?.children[nextCol]?.querySelector("input, select");
+      control?.focus();
+    }
+  };
+
+  return (
+    <div className="min-h-screen w-full flex flex-col bg-slate-100 print:bg-white">
+      {/* Modern Top Action Bar (hidden when printing) */}
+      <header className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 bg-slate-900 text-white shadow-md print:hidden">
+        <div className="flex items-center gap-2.5">
+          <span className="inline-flex items-center justify-center w-7 h-7 rounded-md bg-blue-600 text-xs font-extrabold tracking-tight">
+            YU
+          </span>
+          <span className="text-sm font-bold tracking-wide">
+            Inprocess Inspection Report
+          </span>
+          <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-indigo-500/20 border border-indigo-400/40 text-indigo-200 tracking-wide">
+            {form.inspectionReportNo}
+            {!isLoadedReport && (
+              <span className="ml-1 font-normal text-indigo-300/80">(auto)</span>
+            )}
+          </span>
+          {dbLoading && (
+            <span className="text-[11px] text-slate-400">Loading...</span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            className={`text-xs font-semibold px-3 py-1.5 rounded-md border cursor-pointer transition-colors ${
+              isEditMode
+                ? "border-amber-500 bg-amber-500 hover:bg-amber-400 text-slate-950"
+                : "border-slate-600 bg-slate-800 hover:bg-slate-700 text-white"
+            }`}
+            onClick={handleToggleEditMode}
+          >
+            {isEditMode ? "Done Editing" : "Edit Table"}
+          </button>
+          {isEditMode && (
+            <button
+              type="button"
+              className="text-xs font-semibold px-3 py-1.5 rounded-md border border-rose-500/70 bg-rose-600/20 hover:bg-rose-600 text-rose-200 hover:text-white cursor-pointer transition-colors"
+              onClick={handleCancelEdit}
+            >
+              Cancel
+            </button>
+          )}
+          <button
+            type="button"
+            className="text-xs font-semibold px-3 py-1.5 rounded-md border border-slate-600 bg-slate-800 hover:bg-slate-700 cursor-pointer transition-colors"
+            onClick={handleAddRow}
+          >
+            + Add Row
+          </button>
+          <button
+            type="button"
+            className="text-xs font-semibold px-3 py-1.5 rounded-md border border-emerald-600 bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer transition-colors disabled:opacity-60"
+            onClick={handleSaveReport}
+            disabled={saving}
+          >
+            {saving ? "Saving..." : "Save Report"}
+          </button>
+          <button
+            type="button"
+            className="text-xs font-semibold px-3 py-1.5 rounded-md border border-slate-700 bg-transparent hover:bg-slate-800 text-slate-200 cursor-pointer transition-colors"
+            onClick={handleNewReport}
+          >
+            New
+          </button>
+          <button
+            type="button"
+            className="text-xs font-semibold px-3.5 py-1.5 rounded-md bg-blue-600 hover:bg-blue-500 text-white shadow-sm cursor-pointer transition-colors"
+            onClick={handlePrint}
+          >
+            Print / PDF
+          </button>
+        </div>
+      </header>
+
+      {/* Top-Center Toast Notification */}
+      {toast && (
+        <div
+          className={`fixed top-16 left-1/2 -translate-x-1/2 z-50 px-5 py-2.5 rounded-lg text-xs font-bold shadow-xl border print:hidden ${
+            toast.type === "success"
+              ? "bg-emerald-600 border-emerald-400 text-white"
+              : toast.type === "error"
+              ? "bg-rose-600 border-rose-400 text-white"
+              : toast.type === "warning"
+              ? "bg-amber-500 border-amber-300 text-slate-950"
+              : "bg-slate-800 border-slate-600 text-white"
+          }`}
+        >
+          {toast.message}
+        </div>
+      )}
+
+      {/* Full-Width Sheet Container */}
+      <main className="flex-1 w-full p-2 sm:p-3 overflow-x-auto print:p-0 print:overflow-visible">
+        <div className="bg-white rounded-md border border-slate-300 shadow-sm w-full min-w-[1180px] overflow-visible print:rounded-none print:border-0 print:shadow-none print:min-w-0">
+          <table className="w-full border-collapse table-fixed text-[11px] leading-[1.2] border-[1.5px] border-slate-900">
+            <colgroup>
+              {COL_WIDTHS.map((widthClass, idx) => (
+                <col key={idx} className={widthClass} />
+              ))}
+            </colgroup>
+
+            <tbody>
+              {/* ROWS 1-3: TOP HEADER */}
+              <tr className="h-[26px]">
+                <td colSpan={2} rowSpan={3} className={`${cellBorder} text-center p-1 bg-white`}>
+                  <svg className="w-[70px] h-[68px] block mx-auto" viewBox="0 0 100 96" aria-label="YU Logo">
+                    <polygon
+                      points="50,4 92,26 92,70 50,92 8,70 8,26"
+                      fill="none"
+                      stroke="#0f172a"
+                      strokeWidth="2.2"
+                    />
+                    <path
+                      d="M27,25 L36,25 L43,39 L50,25 L59,25 L47,48 L47,63 L39,63 L39,48 Z"
+                      fill="#0f172a"
+                    />
+                    <path
+                      d="M52,36 L60,36 L60,57 C60,62 63,65 68,65 C73,65 76,62 76,57 L76,36 L84,36 L84,57 C84,66 77,73 68,73 C59,73 52,66 52,57 Z"
+                      fill="#0f172a"
+                      transform="translate(-12, 3) scale(0.95)"
+                    />
+                  </svg>
+                </td>
+
+                <td colSpan={11} rowSpan={3} className={`${cellBorder} text-center px-3 py-1 bg-white`}>
+                  <div className="font-['Trebuchet_MS',Arial,Helvetica,sans-serif] text-[24px] lg:text-[26px] font-extrabold tracking-[0.5px] text-slate-950 flex items-center justify-center gap-0.5 print:text-[20px]">
+                    <span>INPROCESS INSPECTION REPORT (</span>
+                    <input
+                      type="text"
+                      className="w-[215px] text-center bg-transparent border-0 border-b border-dashed border-slate-300 outline-none font-inherit text-inherit tracking-inherit focus:border-blue-600 focus:bg-blue-50 print:border-transparent print:focus:bg-transparent"
+                      value={form.operationTitle}
+                      onChange={(e) => updateField("operationTitle", e.target.value)}
+                      aria-label="Operation title"
+                    />
+                    <span>)</span>
+                  </div>
+                </td>
+
+                <td colSpan={2} className={`${headerShaded} text-center font-bold text-[10.5px] tracking-wide`}>
+                  PROCESS
+                </td>
+                <td colSpan={2} className={`${headerShaded} text-center font-bold text-[10.5px] tracking-wide`}>
+                  FREQ.
+                </td>
+
+                <td rowSpan={3} className={`${cellBorder} text-center font-bold px-1 py-1 bg-slate-50/70 print:bg-white`}>
+                  <label htmlFor="reportDate" className="block text-[11px] font-bold mb-1">
+                    Date:
+                  </label>
+                  <input
+                    type="date"
+                    id="reportDate"
+                    className="w-full text-[10px] font-medium text-center border border-slate-300 rounded bg-white px-0.5 py-0.5 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-300 print:border-0 print:bg-transparent"
+                    value={form.reportDate}
+                    onChange={(e) => updateField("reportDate", e.target.value)}
+                  />
+                </td>
+
+                <td className={`${lightShaded} font-bold text-[10.5px] text-left px-1.5 py-0.5`}>
+                  Fmt No.
+                </td>
+                <td className={`${cellBorder} text-[10.5px] font-semibold text-center`}>F-QA-03</td>
+              </tr>
+
+              <tr className="h-[28px]">
+                <td colSpan={2} className={`${cellBorder} text-center text-[10.5px]`}>
+                  Initial supply
+                </td>
+                <td colSpan={2} className={`${cellBorder} text-center text-[10.5px] font-medium`}>
+                  2 Hr
+                </td>
+                <td className={`${lightShaded} font-bold text-[10.5px] text-left px-1.5 py-0.5`}>
+                  Rev. No.
+                </td>
+                <td className={`${cellBorder} text-[10.5px] font-semibold text-center`}>00</td>
+              </tr>
+
+              <tr className="h-[30px]">
+                <td colSpan={2} className={`${cellBorder} text-center text-[10.5px]`}>
+                  Production
+                </td>
+                <td colSpan={2} className={`${cellBorder} text-center text-[9.5px] leading-[1.15] px-1`}>
+                  As per operation std (F-PD-10)
+                </td>
+                <td className={`${lightShaded} font-bold text-[10.5px] text-left px-1.5 py-0.5`}>
+                  Eff. Date
+                </td>
+                <td className={`${cellBorder} text-[10.5px] font-semibold text-center`}>01-06-08</td>
+              </tr>
+
+              {/* ROW 4: METADATA LINE 1 */}
+              <tr className="h-[34px] print:h-[26px]">
+                <td colSpan={6} className={cellBorder}>
+                  <div className="flex items-center w-full h-full px-1.5 gap-1">
+                    <span className="font-bold text-[11px] whitespace-nowrap shrink-0 text-slate-800">
+                      Part Name:
+                    </span>
+                    <input
+                      type="text"
+                      className={`${baseInput} flex-1 min-w-0`}
+                      placeholder="Auto-fills from Lot No"
+                      value={form.partName}
+                      onChange={(e) => updateField("partName", e.target.value)}
+                    />
+                  </div>
+                </td>
+                <td colSpan={5} className={cellBorder}>
+                  <div className="flex items-center w-full h-full px-1.5 gap-1">
+                    <span className="font-bold text-[11px] whitespace-nowrap shrink-0 text-slate-800">
+                      Part Number:
+                    </span>
+                    <input
+                      type="text"
+                      className={`${baseInput} flex-1 min-w-0 font-bold`}
+                      placeholder="e.g. 99110-1038"
+                      value={form.partNumber}
+                      onChange={(e) => updateField("partNumber", e.target.value)}
+                    />
+                  </div>
+                </td>
+                <td colSpan={7} className={cellBorder}>
+                  <div className="flex items-center justify-center w-full h-full px-1.5 gap-1">
+                    <span className="font-bold text-[11px] whitespace-nowrap shrink-0 text-slate-800">
+                      Customer Name:
+                    </span>
+                    <input
+                      type="text"
+                      className={`${baseInput} flex-1 min-w-0`}
+                      placeholder="Enter customer"
+                      value={form.customerName}
+                      onChange={(e) => updateField("customerName", e.target.value)}
+                    />
+                  </div>
+                </td>
+
+                {/* LOT NO: Searchable Dropdown from Firestore ISSUE DETAILS */}
+                <td colSpan={2} className={`${cellBorder} relative overflow-visible`}>
+                  <div ref={lotBoxRef} className="relative w-full h-full">
+                    <div className="flex items-center w-full h-full px-1 gap-1 relative">
+                      <span className="font-bold text-[10.5px] whitespace-nowrap shrink-0 text-slate-800">
+                        Lot No:
+                      </span>
+                      <input
+                        type="text"
+                        className={`${baseInput} flex-1 min-w-0 font-semibold text-blue-900 print:text-black ${
+                          form.lotNumber ? "pr-5 print:pr-1" : ""
+                        }`}
+                        placeholder={dbLoading ? "Loading..." : "Search..."}
+                        value={form.lotNumber}
+                        onFocus={() => setShowLotDropdown(true)}
+                        onChange={(e) => {
+                          updateField("lotNumber", e.target.value);
+                          setShowLotDropdown(true);
+                        }}
+                        aria-label="Search and select Lot Number"
+                        autoComplete="off"
+                      />
+                      {form.lotNumber && (
+                        <button
+                          type="button"
+                          onClick={handleClearFormByLot}
+                          title="Clear Lot No & reset whole form"
+                          aria-label="Clear Lot Number and reset form"
+                          className="absolute right-1.5 top-1/2 -translate-y-1/2 w-4 h-4 inline-flex items-center justify-center rounded-full bg-slate-200 hover:bg-rose-600 text-slate-700 hover:text-white text-[11px] font-bold leading-none cursor-pointer transition-colors print:hidden"
+                        >
+                          &times;
+                        </button>
+                      )}
+                    </div>
+
+                    {showLotDropdown && (
+                      <div className="absolute right-0 top-full mt-0.5 w-[340px] max-h-64 overflow-y-auto bg-white border border-slate-300 rounded-md shadow-xl z-40 print:hidden">
+                        <div className="sticky top-0 bg-slate-100 px-2.5 py-1 text-[10px] font-bold text-slate-600 border-b border-slate-200 flex justify-between">
+                          <span>Select Lot No (ISSUE DETAILS)</span>
+                          <span>{filteredLots.length} shown</span>
+                        </div>
+                        {filteredLots.length === 0 ? (
+                          <div className="px-3 py-3 text-[11px] text-slate-500 text-center">
+                            {dbLoading ? "Loading from Firestore..." : "No matching lot found"}
+                          </div>
+                        ) : (
+                          filteredLots.map((item) => (
+                            <button
+                              key={item.id}
+                              type="button"
+                              onClick={() => handleSelectLot(item)}
+                              className="w-full text-left px-2.5 py-1.5 hover:bg-blue-50 border-b border-slate-100 last:border-b-0 cursor-pointer transition-colors"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-bold text-slate-900">
+                                  {item["LOT NO"] || "(No Lot No)"}
+                                </span>
+                                <span className="text-[9.5px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">
+                                  {item["MACHINE NO"] || item["UNIQUEID"]}
+                                </span>
+                              </div>
+                              <div className="text-[10px] text-slate-600 truncate">
+                                <span className="font-semibold text-blue-700">
+                                  {item["YP NO"]}
+                                </span>{" "}
+                                &bull; {item["PART NAME"]}
+                              </div>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </td>
+              </tr>
+
+              {/* ROW 5: METADATA LINE 2 */}
+              <tr className="h-[36px] print:h-[28px]">
+                <td colSpan={6} className={cellBorder}>
+                  <div className="flex items-center w-full h-full px-1.5 gap-1">
+                    <span className="font-bold text-[11px] whitespace-nowrap shrink-0 text-slate-800">
+                      Machine Name &amp; Number:
+                    </span>
+                    <input
+                      type="text"
+                      className={`${baseInput} flex-1 min-w-0`}
+                      placeholder="e.g. BM-20"
+                      value={form.machineInfo}
+                      onChange={(e) => updateField("machineInfo", e.target.value)}
+                    />
+                  </div>
+                </td>
+                <td colSpan={5} className={cellBorder}>
+                  <div className="flex items-center w-full h-full px-1.5 gap-1">
+                    <span className="font-bold text-[11px] whitespace-nowrap shrink-0 text-slate-800">
+                      Tool &amp; Die Number:
+                    </span>
+                    <input
+                      type="text"
+                      className={`${baseInput} flex-1 min-w-0`}
+                      value={form.toolDieNumber}
+                      onChange={(e) => updateField("toolDieNumber", e.target.value)}
+                    />
+                  </div>
+                </td>
+                <td colSpan={4} className={cellBorder}>
+                  <div className="flex items-center w-full h-full px-1.5 gap-1">
+                    <span className="font-bold text-[11px] leading-[1.05] shrink-0 text-slate-800">
+                      Operator Name:
+                    </span>
+                    <input
+                      type="text"
+                      className={`${baseInput} flex-1 min-w-0 font-bold`}
+                      value={form.operatorName}
+                      onChange={(e) => updateField("operatorName", e.target.value)}
+                    />
+                  </div>
+                </td>
+                <td colSpan={3} className={cellBorder}>
+                  <div className="flex items-center w-full h-full px-1.5 gap-1">
+                    <span className="font-bold text-[11px] whitespace-nowrap shrink-0 text-slate-800">
+                      Operation:
+                    </span>
+                    <input
+                      type="text"
+                      className={`${baseInput} flex-1 min-w-0`}
+                      value={form.operationName}
+                      onChange={(e) => updateField("operationName", e.target.value)}
+                    />
+                  </div>
+                </td>
+
+                {/* INSPECTION REPORT NO. (Replaced 1 & 2 cells) */}
+                <td colSpan={2} className={`${cellBorder} bg-indigo-50/60 print:bg-white relative overflow-visible`}>
+                  <div ref={irBoxRef} className="relative flex flex-col justify-center h-full px-1.5 py-0.5">
+                    <span className="text-[9px] font-bold uppercase tracking-wide text-slate-700 leading-none mb-0.5">
+                      Inspection Report No.
+                    </span>
+                    <div className="flex items-center gap-1">
+                      <input
+                        type="text"
+                        className="w-full min-w-0 border-0 bg-transparent outline-none text-[11.5px] font-extrabold text-indigo-900 print:text-black px-0 py-0 leading-tight focus:bg-white rounded"
+                        value={form.inspectionReportNo}
+                        onFocus={() => setShowIrDropdown(true)}
+                        onChange={(e) => {
+                          updateField("inspectionReportNo", e.target.value.toUpperCase());
+                          setShowIrDropdown(true);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") {
+                            e.preventDefault();
+                            handleLoadReport(form.inspectionReportNo);
+                          }
+                        }}
+                        placeholder="YQA-IR-01"
+                        aria-label="Inspection Report Number"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => handleLoadReport(form.inspectionReportNo)}
+                        title="Load saved report by IR No."
+                        className="text-[9px] font-bold px-1.5 py-0.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer shrink-0 print:hidden"
+                      >
+                        Load
+                      </button>
+                    </div>
+
+                    {showIrDropdown && savedIrList.length > 0 && (
+                      <div className="absolute right-0 top-full mt-0.5 w-[200px] max-h-48 overflow-y-auto bg-white border border-slate-300 rounded-md shadow-xl z-40 print:hidden">
+                        <div className="sticky top-0 bg-slate-100 px-2.5 py-1 text-[10px] font-bold text-slate-600 border-b border-slate-200">
+                          Saved Reports ({filteredIrs.length})
+                        </div>
+                        {filteredIrs.length === 0 ? (
+                          <div className="px-2.5 py-2 text-[10.5px] text-slate-500">
+                            No saved match (will create new)
+                          </div>
+                        ) : (
+                          filteredIrs.map((irId) => (
+                            <button
+                              key={irId}
+                              type="button"
+                              onClick={() => handleLoadReport(irId)}
+                              className="w-full text-left px-2.5 py-1.5 text-[11px] font-bold text-indigo-900 hover:bg-indigo-50 border-b border-slate-100 last:border-b-0 cursor-pointer"
+                            >
+                              {irId}
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </td>
+              </tr>
+
+              {/* ROWS 6-8: TABLE COLUMN HEADERS */}
+              <tr className="h-[28px]">
+                <th rowSpan={3} className={`${headerShaded} text-center font-bold text-[10.5px] leading-[1.15] px-0.5 py-1`}>
+                  Sr.
+                  <br />
+                  No.
+                </th>
+                <th rowSpan={3} className={`${headerShaded} text-center font-bold text-[10.5px] leading-[1.15] px-1 py-1`}>
+                  Dimension
+                </th>
+                <th colSpan={2} rowSpan={2} className={`${headerShaded} text-center font-bold text-[10.5px] leading-[1.15] px-1 py-1`}>
+                  SIZE
+                </th>
+                <th rowSpan={3} className={`${headerShaded} text-center font-bold text-[10.5px] leading-[1.15] px-1 py-1`}>
+                  INSTRUMENT
+                </th>
+                <th rowSpan={3} className={`${headerShaded} text-center font-bold text-[10.5px] leading-[1.15] px-1 py-1`}>
+                  SAMPLE SIZE &amp;
+                  <br />
+                  FREQUENCY
+                </th>
+                <th colSpan={5} className={`${headerShaded} text-center font-bold text-[10.5px] leading-[1.15] px-1 py-1`}>
+                  Setting Approval (BY Q.A. Insp.)
+                </th>
+                <th colSpan={7} className={`${headerShaded} text-center font-bold text-[10.5px] leading-[1.15] px-1 py-1`}>
+                  Inspection (BY Operator)
+                </th>
+                <th rowSpan={3} className={`${headerShaded} text-center font-bold text-[10px] leading-[1.15] px-1 py-1`}>
+                  Correct /
+                  <br />
+                  Incorrect
+                  <br />
+                  Dimension
+                  <br />
+                  (OK / Not OK)
+                </th>
+                <th rowSpan={3} className={`${headerShaded} text-center font-bold text-[10.5px] leading-[1.15] px-1 py-1`}>
+                  REMARKS
+                </th>
+              </tr>
+
+              <tr className="h-[28px]">
+                <th colSpan={5} className={`${headerShaded} font-bold text-[10.5px] leading-[1.15] px-1.5 py-0.5`}>
+                  <div className="flex items-center justify-between gap-2 w-full">
+                    <span className="whitespace-nowrap">Setting Time</span>
+                    <input
+                      type="datetime-local"
+                      value={form.settingDateTime}
+                      onChange={(e) => updateField("settingDateTime", e.target.value)}
+                      aria-label="Setting date and time"
+                      className="min-w-0 flex-1 max-w-[165px] text-[9.5px] font-medium border border-slate-300 rounded-[3px] bg-white px-1 py-[1px] outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-300 print:border-0 print:bg-transparent print:text-[8.5px]"
+                    />
+                  </div>
+                </th>
+                <th colSpan={6} className={`${headerShaded} text-center font-bold text-[10.5px] leading-[1.15] px-1 py-0.5`}>
+                  Inspection Time <span className="font-medium text-slate-600 print:hidden">(Date &amp; Time)</span>
+                </th>
+                <th rowSpan={2} className={`${headerShaded} text-center font-bold text-[10px] leading-[1.15] px-1 py-1`}>
+                  Last Pcs
+                  <br />
+                  Insp. By
+                  <br />
+                  Q.A. Insp.
+                </th>
+              </tr>
+
+              <tr className="h-[56px] print:h-[42px]">
+                <th className={`${headerShaded} text-center font-bold text-[10px] leading-[1.15] px-1 py-1`}>
+                  SIZE
+                  <br />
+                  (MIN)
+                </th>
+                <th className={`${headerShaded} text-center font-bold text-[10px] leading-[1.15] px-1 py-1`}>
+                  SIZE
+                  <br />
+                  (MAX)
+                </th>
+
+                {/* Setting Time 1..5 */}
+                {[1, 2, 3, 4, 5].map((num) => (
+                  <th key={num} className={`${headerShaded} text-center font-bold text-[10.5px]`}>
+                    {num}
+                  </th>
+                ))}
+
+                {/* Inspection Time 1..6 with Date & Time inputs for Machine Operator */}
+                {[0, 1, 2, 3, 4, 5].map((idx) => (
+                  <th
+                    key={idx}
+                    className={`${headerShaded} text-center align-top p-[2px]`}
+                  >
+                    <div className="flex flex-col items-center gap-[2px] h-full justify-between">
+                      <div className="w-full flex items-center justify-between px-0.5">
+                        <span className="text-[10px] font-bold text-slate-900 leading-none">
+                          {idx + 1}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleFillNow(idx)}
+                          title="Set current date & time"
+                          className="text-[8.5px] font-semibold px-1 py-[1px] rounded bg-white border border-slate-300 text-blue-700 hover:bg-blue-50 hover:border-blue-400 cursor-pointer leading-none print:hidden"
+                        >
+                          Now
+                        </button>
+                      </div>
+                      <input
+                        type="date"
+                        value={form.inspectionDates[idx]}
+                        onChange={(e) => updateInspectionDate(idx, e.target.value)}
+                        aria-label={`Inspection ${idx + 1} date`}
+                        className="w-full text-[8.5px] font-medium text-center border border-slate-300 rounded-[3px] bg-white px-0.5 py-[1px] outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-300 print:border-0 print:bg-transparent print:text-[7.5px] print:p-0"
+                      />
+                      <input
+                        type="time"
+                        value={form.inspectionTimes[idx]}
+                        onChange={(e) => updateInspectionTime(idx, e.target.value)}
+                        aria-label={`Inspection ${idx + 1} time`}
+                        className="w-full text-[8.5px] font-medium text-center border border-slate-300 rounded-[3px] bg-white px-0.5 py-[1px] outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-300 print:border-0 print:bg-transparent print:text-[7.5px] print:p-0"
+                      />
+                    </div>
+                  </th>
+                ))}
+              </tr>
+            </tbody>
+
+            {/* ROWS 9+: DEFAULT 10 ROWS (AUTO-ADJUSTS ON DATA FETCH) */}
+            <tbody ref={gridBodyRef}>
+              {form.rows.map((row, rowIndex) => (
+                <tr
+                  key={rowIndex}
+                  className={`transition-colors ${
+                    isEditMode ? "hover:bg-blue-50/40" : "hover:bg-slate-50/60"
+                  }`}
+                >
+                  {row.map((cell, colIndex) => {
+                    const isCentered =
+                      colIndex === 0 || (colIndex >= 6 && colIndex <= 17);
+                    const isWrapTextCol =
+                      colIndex >= 1 && colIndex <= 5 || colIndex === 19;
+
+                    return (
+                      <td key={colIndex} className={cellBorder}>
+                        {colIndex === 18 ? (
+                          isEditMode ? (
+                            <select
+                              className={`w-full h-full min-h-[30px] print:min-h-[20px] border-0 text-[10.5px] font-bold text-center [text-align-last:center] outline-none appearance-none cursor-pointer focus:bg-blue-50 focus:shadow-[inset_0_0_0_1.5px_#3b82f6] print:bg-transparent print:focus:shadow-none ${
+                                cell === "OK"
+                                  ? "bg-emerald-50 text-emerald-800 print:text-emerald-900"
+                                  : cell === "Not OK"
+                                  ? "bg-rose-50 text-rose-700 print:text-rose-800"
+                                  : "bg-transparent text-slate-900"
+                              }`}
+                              value={cell}
+                              onChange={(e) => updateCell(rowIndex, colIndex, e.target.value)}
+                              onKeyDown={(e) => handleGridKeyDown(e, rowIndex, colIndex)}
+                              aria-label={`Row ${rowIndex + 1} OK or Not OK`}
+                            >
+                              <option value=""></option>
+                              <option value="OK">OK</option>
+                              <option value="Not OK">Not OK</option>
+                            </select>
+                          ) : (
+                            <div
+                              className={`w-full min-h-[30px] print:min-h-[20px] flex items-center justify-center text-[10.5px] font-bold px-1 py-1 ${
+                                cell === "OK"
+                                  ? "bg-emerald-50 text-emerald-800 print:text-emerald-900"
+                                  : cell === "Not OK"
+                                  ? "bg-rose-50 text-rose-700 print:text-rose-800"
+                                  : "text-slate-900"
+                              }`}
+                            >
+                              {cell}
+                            </div>
+                          )
+                        ) : !isEditMode ? (
+                          <div
+                            className={`w-full min-h-[30px] print:min-h-[20px] flex items-center px-1.5 py-1 text-[10.5px] print:text-[9.5px] leading-[1.25] whitespace-normal break-words text-slate-950 ${
+                              isCentered ? "justify-center text-center" : "text-left"
+                            } ${colIndex === 0 ? "font-semibold" : ""}`}
+                          >
+                            {cell}
+                          </div>
+                        ) : isWrapTextCol ? (
+                          <textarea
+                            rows={cell && String(cell).length > 18 ? 2 : 1}
+                            className="w-full min-h-[30px] border-0 bg-transparent outline-none text-[10.5px] leading-[1.25] text-slate-950 px-1.5 py-1 resize-y align-middle focus:bg-blue-50 focus:shadow-[inset_0_0_0_1.5px_#3b82f6]"
+                            value={cell}
+                            onChange={(e) => updateCell(rowIndex, colIndex, e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key !== "Enter") {
+                                handleGridKeyDown(e, rowIndex, colIndex);
+                              }
+                            }}
+                            aria-label={`Row ${rowIndex + 1} Column ${colIndex + 1}`}
+                          />
+                        ) : (
+                          <input
+                            type="text"
+                            className={`${baseInput} h-full min-h-[30px] print:min-h-[20px] ${
+                              isCentered ? "text-center" : ""
+                            } ${colIndex === 0 ? "font-semibold" : ""}`}
+                            value={cell}
+                            onChange={(e) => updateCell(rowIndex, colIndex, e.target.value)}
+                            onKeyDown={(e) => handleGridKeyDown(e, rowIndex, colIndex)}
+                            aria-label={`Row ${rowIndex + 1} Column ${colIndex + 1}`}
+                          />
+                        )}
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+
+            {/* FOOTER */}
+            <tfoot>
+              <tr className="h-[30px] print:h-[23px]">
+                <td colSpan={6} className={`${lightShaded} font-bold text-left px-2 py-1`}>
+                  Operator Sign. :-
+                </td>
+                <td colSpan={14} className={cellBorder}>
+                  <input
+                    type="text"
+                    className={`${baseInput} px-2`}
+                    value={form.operatorSign}
+                    onChange={(e) => updateField("operatorSign", e.target.value)}
+                  />
+                </td>
+              </tr>
+
+              <tr className="h-[30px] print:h-[23px]">
+                <td colSpan={6} className={`${lightShaded} font-bold text-left px-2 py-1`}>
+                  Q.A. Insp. Sign :-
+                </td>
+                <td colSpan={14} className={cellBorder}>
+                  <input
+                    type="text"
+                    className={`${baseInput} px-2`}
+                    value={form.qaInspSign}
+                    onChange={(e) => updateField("qaInspSign", e.target.value)}
+                  />
+                </td>
+              </tr>
+
+              <tr className="h-[32px] print:h-[25px]">
+                <td colSpan={6} className={`${lightShaded} text-center font-bold`}>
+                  Total Production (as per lot)
+                </td>
+                <td colSpan={3} className={`${lightShaded} text-left font-bold text-[10.5px] leading-[1.15] px-1.5 py-0.5`}>
+                  Qty of Good / OK
+                  <br />
+                  Material
+                </td>
+                <td colSpan={2} className={cellBorder}>
+                  <input
+                    type="number"
+                    className={`${baseInput} text-center font-semibold text-emerald-800`}
+                    min="0"
+                    value={form.qtyGood}
+                    onChange={(e) => updateField("qtyGood", e.target.value)}
+                  />
+                </td>
+                <td colSpan={9} className={`${lightShaded} text-left font-bold px-2 py-1`}>
+                  Reasons for Machine Stoppage
+                </td>
+              </tr>
+
+              <tr className="h-[32px] print:h-[25px]">
+                <td colSpan={4} className={cellBorder}>
+                  <input
+                    type="text"
+                    className={`${baseInput} px-2`}
+                    value={form.totalProdLeft}
+                    onChange={(e) => updateField("totalProdLeft", e.target.value)}
+                  />
+                </td>
+                <td colSpan={2} className={cellBorder}>
+                  <input
+                    type="text"
+                    className={`${baseInput} text-center font-semibold`}
+                    value={form.totalProdRight}
+                    onChange={(e) => updateField("totalProdRight", e.target.value)}
+                  />
+                </td>
+                <td colSpan={3} className={`${lightShaded} text-left font-bold text-[10.5px] leading-[1.15] px-1.5 py-0.5`}>
+                  Qty of Rejected
+                  <br />
+                  Material
+                </td>
+                <td colSpan={2} className={cellBorder}>
+                  <input
+                    type="number"
+                    className={`${baseInput} text-center font-semibold text-rose-700`}
+                    min="0"
+                    value={form.qtyRejected}
+                    onChange={(e) => updateField("qtyRejected", e.target.value)}
+                  />
+                </td>
+                <td colSpan={9} className={cellBorder}>
+                  <input
+                    type="text"
+                    className={`${baseInput} px-2`}
+                    placeholder="Enter stoppage code or remarks"
+                    value={form.stoppageReasonText}
+                    onChange={(e) => updateField("stoppageReasonText", e.target.value)}
+                  />
+                </td>
+              </tr>
+
+              <tr className="h-[30px] text-[10.5px] print:h-[23px]">
+                <td colSpan={5} className={`${lightShaded} font-bold text-left px-2 py-1`}>
+                  Reasons for Machine Stoppage:
+                </td>
+                {STOPPAGE_OPTIONS.map((opt) => {
+                  const checked = form.stoppageCodes.includes(opt.code);
+                  return (
+                    <td
+                      key={opt.code}
+                      colSpan={opt.colSpan}
+                      className={`${lightShaded} font-bold text-left px-2 py-1 ${
+                        checked ? "bg-amber-50 text-amber-900" : ""
+                      }`}
+                    >
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          className="w-3.5 h-3.5 accent-slate-900 cursor-pointer print:hidden"
+                          checked={checked}
+                          onChange={() => toggleStoppageCode(opt.code)}
+                        />
+                        <span className={checked ? "underline" : ""}>{opt.label}</span>
+                      </label>
+                    </td>
+                  );
+                })}
+              </tr>
+
+              <tr className="h-[32px] print:h-[25px]">
+                <td colSpan={9} className={cellBorder}>
+                  <div className="flex items-center w-full h-full px-2 gap-1">
+                    <span className="font-bold text-[11px] whitespace-nowrap shrink-0 text-slate-800">
+                      Inspected By:
+                    </span>
+                    <input
+                      type="text"
+                      className={`${baseInput} flex-1 min-w-0`}
+                      value={form.inspectedBy}
+                      onChange={(e) => updateField("inspectedBy", e.target.value)}
+                    />
+                  </div>
+                </td>
+                <td colSpan={11} className={cellBorder}>
+                  <div className="flex items-center w-full h-full px-2 gap-1">
+                    <span className="font-bold text-[11px] whitespace-nowrap shrink-0 text-slate-800">
+                      Approved By :
+                    </span>
+                    <input
+                      type="text"
+                      className={`${baseInput} flex-1 min-w-0`}
+                      value={form.approvedBy}
+                      onChange={(e) => updateField("approvedBy", e.target.value)}
+                    />
+                  </div>
+                </td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </main>
+    </div>
+  );
+}
