@@ -104,15 +104,23 @@ const getMaxLotSequence = (prefix, lotIds) => {
   return maxSeq;
 };
 
-const formatDraftId = (num) => `DRAFT-${String(num).padStart(2, "0")}`;
-
-const parseDraftNumber = (idStr) => {
-  const match = String(idStr ?? "")
+// Build deterministic Firestore doc ID for an in-progress (no Lot No. yet) sheet
+// keyed by ISSUE NO. + RMI NO — NO DRAFT-XX IDs generated!
+const buildPendingDocId = (issueNo, rmiNo) => {
+  const cleanIssue = String(issueNo ?? "")
     .trim()
     .toUpperCase()
-    .match(/^DRAFT-(\d+)$/);
-  return match ? parseInt(match[1], 10) : 0;
+    .replace(/[^A-Z0-9\-_]/g, "");
+  const cleanRmi = String(rmiNo ?? "")
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9\-_]/g, "");
+  if (!cleanIssue || !cleanRmi) return "";
+  return `PENDING__${cleanIssue}__${cleanRmi}`;
 };
+
+const isPendingDocId = (idStr) =>
+  String(idStr ?? "").trim().toUpperCase().startsWith("PENDING__");
 
 const formatIrNumber = (num) => `YQA-IR-${String(num).padStart(2, "0")}`;
 
@@ -231,11 +239,12 @@ export default function App() {
   const [issueDetails, setIssueDetails] = useState([]);
   const [partDetails, setPartDetails] = useState([]);
   const [savedIrList, setSavedIrList] = useState([]);
-  const [savedDraftList, setSavedDraftList] = useState([]);
+  const [savedPendingIds, setSavedPendingIds] = useState([]);
   const [savedLotIds, setSavedLotIds] = useState([]);
   const [dbLoading, setDbLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState(null);
+  const [generatedLotPopup, setGeneratedLotPopup] = useState("");
 
   // Searchable dropdown states
   const [showLotDropdown, setShowLotDropdown] = useState(false);
@@ -314,21 +323,19 @@ export default function App() {
       }
 
       let irIds = [];
-      let draftIds = [];
+      let pendingIds = [];
       let lotReportIds = [];
       if (reportRes.status === "fulfilled") {
         const allDocIds = reportRes.value.docs.map((d) => d.id);
         irIds = allDocIds
           .filter((id) => parseIrNumber(id) > 0)
           .sort((a, b) => parseIrNumber(a) - parseIrNumber(b));
-        draftIds = allDocIds
-          .filter((id) => parseDraftNumber(id) > 0)
-          .sort((a, b) => parseDraftNumber(a) - parseDraftNumber(b));
+        pendingIds = allDocIds.filter((id) => isPendingDocId(id));
         lotReportIds = allDocIds.filter(
-          (id) => parseIrNumber(id) === 0 && parseDraftNumber(id) === 0
+          (id) => parseIrNumber(id) === 0 && !isPendingDocId(id)
         );
         setSavedIrList(irIds);
-        setSavedDraftList(draftIds);
+        setSavedPendingIds(pendingIds);
         setSavedLotIds(lotReportIds);
       } else {
         console.error("INSPECTION REPORTS load failed:", reportRes.reason);
@@ -419,10 +426,10 @@ export default function App() {
     return list.slice(0, 40);
   }, [form.lotNumber, issueDetails]);
 
-  // Filtered saved IR numbers + Drafts + Lot reports
+  // Filtered saved IR numbers + finalized Lot reports (pending sheets are opened by ISSUE NO. + RMI NO + Enter)
   const allSavedReportIds = useMemo(
-    () => [...savedDraftList, ...savedIrList, ...savedLotIds],
-    [savedDraftList, savedIrList, savedLotIds]
+    () => [...savedIrList, ...savedLotIds],
+    [savedIrList, savedLotIds]
   );
 
   const filteredIrs = useMemo(() => {
@@ -431,9 +438,9 @@ export default function App() {
     return allSavedReportIds.filter((id) => id.toUpperCase().includes(q));
   }, [form.inspectionReportNo, allSavedReportIds]);
 
-  const isDraftReport = parseDraftNumber(loadedDocId) > 0;
+  const isPendingReport = isPendingDocId(loadedDocId);
   const isCompletedLotReport =
-    isLoadedReport && !isDraftReport && parseIrNumber(loadedDocId) === 0;
+    isLoadedReport && !isPendingReport && parseIrNumber(loadedDocId) === 0;
   const isLotGenerationMode =
     !hasSelectedExistingLot && !isCompletedLotReport && Boolean(form.rmiNo.trim());
 
@@ -526,14 +533,55 @@ export default function App() {
     return `${prefix}${nextSeq}`;
   }, [isLotGenerationMode, form.rmiNo, form.reportDate, issueDetails, savedLotIds]);
 
+  const matchPartDetailsRows = (ypNo, processName, exactOnly = false) => {
+    const ypNorm = normalizeKey(ypNo);
+    const procNorm = normalizeKey(processName);
+    if (!ypNorm) return { finalMatches: [], autoRows: [], matchedOp: "" };
+
+    const allMatches = partDetails.filter((p) => {
+      const pYpNorm = normalizeKey(p["Y.P./NPD NUMBER"]);
+      if (!pYpNorm) return false;
+      return exactOnly
+        ? pYpNorm === ypNorm
+        : pYpNorm.includes(ypNorm) || ypNorm.includes(pYpNorm);
+    });
+
+    const processMatches =
+      procNorm && allMatches.length > 0
+        ? allMatches.filter((p) => {
+            const pProcNorm = normalizeKey(p["PROCESS"]);
+            return pProcNorm && (pProcNorm.includes(procNorm) || procNorm.includes(pProcNorm));
+          })
+        : [];
+
+    const finalMatches = processMatches.length > 0 ? processMatches : allMatches;
+    const autoRows = finalMatches.map((p, idx) => {
+      const row = createEmptyRow();
+      row[0] = String(p["SR. NO"] ?? idx + 1);
+      row[1] = String(p["DIMENSION"] ?? "");
+      row[2] = String(p["SIZE (MIN)"] ?? "");
+      row[3] = String(p["SIZE (MAX)"] ?? "");
+      row[4] = String(p["INSTRUMENT"] ?? "");
+      row[5] = String(p["SAMPLE SIZE & FREQUENCY"] ?? "");
+      return row;
+    });
+    const matchedOp = finalMatches[0]?.["OPERATION"]
+      ? String(finalMatches[0]["OPERATION"])
+      : "";
+
+    return { finalMatches, autoRows, matchedOp };
+  };
+
+  const hasAnyRowData = (rows) =>
+    rows.some((row) => row.some((cell) => String(cell ?? "").trim() !== ""));
+
   const updateField = (field, value) => {
     let matchedIssue = null;
+    let fetchedPartRowsCount = 0;
 
-    if (
-      !hasSelectedExistingLot &&
-      !isLoadedReport &&
-      (field === "issueNo" || field === "rmiNo")
-    ) {
+    const isFirstProcessEditable = !hasSelectedExistingLot && !isCompletedLotReport;
+
+    if (isFirstProcessEditable && (field === "issueNo" || field === "rmiNo")) {
       const valNorm = normalizeKey(value);
       if (valNorm.length >= 2) {
         matchedIssue = issueDetails.find((item) => {
@@ -546,72 +594,118 @@ export default function App() {
       }
     }
 
+    let matchedPartResult = null;
+    if (matchedIssue && !hasAnyRowData(form.rows)) {
+      const ypNo = String(matchedIssue["YP NO"] ?? "").trim();
+      const proc = String(matchedIssue["PROCESS-1"] ?? form.operationName ?? "").trim();
+      if (ypNo) {
+        const res = matchPartDetailsRows(ypNo, proc, false);
+        if (res.finalMatches.length > 0) {
+          matchedPartResult = res;
+          fetchedPartRowsCount = res.finalMatches.length;
+        }
+      }
+    } else if (
+      isFirstProcessEditable &&
+      (field === "partNumber" || field === "operationName") &&
+      !hasAnyRowData(form.rows)
+    ) {
+      const nextPart = field === "partNumber" ? value : form.partNumber;
+      const nextOp = field === "operationName" ? value : form.operationName;
+      if (String(nextPart ?? "").trim()) {
+        const res = matchPartDetailsRows(nextPart, nextOp, true);
+        if (res.finalMatches.length > 0) {
+          matchedPartResult = res;
+          fetchedPartRowsCount = res.finalMatches.length;
+        }
+      }
+    }
+
     setForm((prev) => {
       const next = { ...prev, [field]: value };
-      if (!matchedIssue) return next;
 
-      // Auto-fill header metadata fields (do NOT overwrite bottom manual table rows)
-      const partName = String(matchedIssue["PART NAME"] ?? "").trim();
-      const ypNo = String(matchedIssue["YP NO"] ?? "").trim();
-      const customer = getIssueField(matchedIssue, ["CUSTOMER NAME", "CUSTOMER"]);
-      const machine = String(matchedIssue["MACHINE NO"] ?? "").trim();
-      const toolDie = getIssueField(matchedIssue, ["TOOL & DIE", "TOOL & DIE NUMBER", "DIE NO"]);
-      const operator = getIssueField(matchedIssue, ["OPERATOR NAME", "OPERATOR"]);
-      const process1 = String(matchedIssue["PROCESS-1"] ?? "").trim();
+      if (matchedIssue) {
+        // Auto-fill header metadata fields from ISSUE DETAILS
+        const partName = String(matchedIssue["PART NAME"] ?? "").trim();
+        const ypNo = String(matchedIssue["YP NO"] ?? "").trim();
+        const customer = getIssueField(matchedIssue, ["CUSTOMER NAME", "CUSTOMER"]);
+        const machine = String(matchedIssue["MACHINE NO"] ?? "").trim();
+        const toolDie = getIssueField(matchedIssue, ["TOOL & DIE", "TOOL & DIE NUMBER", "DIE NO"]);
+        const operator = getIssueField(matchedIssue, ["OPERATOR NAME", "OPERATOR"]);
+        const process1 = String(matchedIssue["PROCESS-1"] ?? "").trim();
 
-      if (partName) next.partName = partName;
-      if (ypNo) next.partNumber = ypNo;
-      if (customer) next.customerName = customer;
-      if (machine) next.machineInfo = machine;
-      if (toolDie) next.toolDieNumber = toolDie;
-      if (operator) next.operatorName = operator;
-      if (process1) next.operationName = process1;
+        if (partName) next.partName = partName;
+        if (ypNo) next.partNumber = ypNo;
+        if (customer) next.customerName = customer;
+        if (machine) next.machineInfo = machine;
+        if (toolDie) next.toolDieNumber = toolDie;
+        if (operator) next.operatorName = operator;
+        if (process1) next.operationName = process1;
 
-      // Also fill any empty Issue & Material Details fields from the matched row
-      if (field !== "issueNo" && !next.issueNo) {
-        next.issueNo = getIssueField(matchedIssue, ["ISSUE NO.", "ISSUE NO"]);
+        // Fill any empty Issue & Material Details fields from the matched row
+        if (field !== "issueNo" && !next.issueNo) {
+          next.issueNo = getIssueField(matchedIssue, ["ISSUE NO.", "ISSUE NO"]);
+        }
+        if (!next.rmSize) {
+          next.rmSize = getIssueField(matchedIssue, ["SIZE", "RM SIZE", "WIRE SIZE"]);
+        }
+        if (!next.grade) {
+          next.grade = getIssueField(matchedIssue, ["GRADE", "MATERIAL GRADE"]);
+        }
+        if (field !== "rmiNo" && !next.rmiNo) {
+          next.rmiNo = getIssueField(matchedIssue, ["RMI NO", "RMI NO.", "RM NO"]);
+        }
+        if (!next.issueWt) {
+          next.issueWt = getIssueField(matchedIssue, ["ISSUE WT", "ISSUE WT.", "ISSUE WEIGHT"]);
+        }
+        if (!next.chWt) {
+          next.chWt = getIssueField(matchedIssue, ["CH WT.", "CH WT", "CH WEIGHT"]);
+        }
+        if (!next.reqQty) {
+          next.reqQty = getIssueField(matchedIssue, ["REQ. QTY", "REQ QTY", "REQUIRED QTY", "REQ. QUANTITY"]);
+        }
+        if (!next.productionQty) {
+          next.productionQty = getIssueField(matchedIssue, [
+            "Production Qty",
+            "PRODUCTION QTY",
+            "PROD QTY",
+            "PROD. QTY",
+            "PRODUCTION QUANTITY",
+          ]);
+        }
+        if (!next.balanceQty) {
+          next.balanceQty = getIssueField(matchedIssue, [
+            "Balance Quantity",
+            "BALANCE QUANTITY",
+            "BALANCE QTY",
+            "BAL QTY",
+            "BAL. QTY",
+          ]);
+        }
       }
-      if (!next.rmSize) {
-        next.rmSize = getIssueField(matchedIssue, ["SIZE", "RM SIZE", "WIRE SIZE"]);
+
+      if (matchedPartResult && !hasAnyRowData(prev.rows)) {
+        next.rows = matchedPartResult.autoRows;
+        if (matchedPartResult.matchedOp) {
+          next.operationTitle = matchedPartResult.matchedOp;
+        }
       }
-      if (!next.grade) {
-        next.grade = getIssueField(matchedIssue, ["GRADE", "MATERIAL GRADE"]);
-      }
-      if (field !== "rmiNo" && !next.rmiNo) {
-        next.rmiNo = getIssueField(matchedIssue, ["RMI NO", "RMI NO.", "RM NO"]);
-      }
-      if (!next.issueWt) {
-        next.issueWt = getIssueField(matchedIssue, ["ISSUE WT", "ISSUE WT.", "ISSUE WEIGHT"]);
-      }
-      if (!next.chWt) {
-        next.chWt = getIssueField(matchedIssue, ["CH WT.", "CH WT", "CH WEIGHT"]);
-      }
-      if (!next.reqQty) {
-        next.reqQty = getIssueField(matchedIssue, ["REQ. QTY", "REQ QTY", "REQUIRED QTY", "REQ. QUANTITY"]);
-      }
-      if (!next.productionQty) {
-        next.productionQty = getIssueField(matchedIssue, [
-          "Production Qty",
-          "PRODUCTION QTY",
-          "PROD QTY",
-          "PROD. QTY",
-          "PRODUCTION QUANTITY",
-        ]);
-      }
-      if (!next.balanceQty) {
-        next.balanceQty = getIssueField(matchedIssue, [
-          "Balance Quantity",
-          "BALANCE QUANTITY",
-          "BALANCE QTY",
-          "BAL QTY",
-          "BAL. QTY",
-        ]);
-      }
+
       return next;
     });
 
-    if (matchedIssue) {
+    if (matchedIssue && fetchedPartRowsCount > 0) {
+      showToast(
+        `Matched ISSUE DETAILS & loaded ${fetchedPartRowsCount} dimension row(s) — editable before Lot No.`,
+        "success"
+      );
+    } else if (matchedIssue) {
       showToast("Matched ISSUE DETAILS — header auto-filled", "success");
+    } else if (fetchedPartRowsCount > 0) {
+      showToast(
+        `Loaded ${fetchedPartRowsCount} dimension row(s) from PART DETAILS — editable before Lot No.`,
+        "success"
+      );
     }
   };
 
@@ -728,15 +822,19 @@ export default function App() {
       : "";
 
     const parsedSetting = parseExcelDateTime(issue["SETTING DATE"]);
+    const maxIrNum = savedIrList.reduce((max, id) => Math.max(max, parseIrNumber(id)), 0);
+    const nextIrNo = formatIrNumber(maxIrNum + 1);
 
-    setForm((prev) => ({
-      ...prev,
+    // Always open a fresh, clean sheet (specs + metadata only — NO filled operator readings).
+    // Filled operator data is loaded ONLY when an Inspection Report No. is entered/loaded.
+    setForm({
+      ...createInitialState(nextIrNo),
       lotNumber: String(issue["LOT NO"] ?? ""),
       partName: String(issue["PART NAME"] ?? ""),
       partNumber: ypNo,
       machineInfo: String(issue["MACHINE NO"] ?? ""),
       operationName: process1,
-      operationTitle: matchedOp || prev.operationTitle,
+      operationTitle: matchedOp || "1st OPERATION",
       issueNo: getIssueField(issue, ["ISSUE NO.", "ISSUE NO"]),
       rmSize: getIssueField(issue, ["SIZE", "RM SIZE", "WIRE SIZE"]),
       grade: getIssueField(issue, ["GRADE", "MATERIAL GRADE"]),
@@ -758,11 +856,13 @@ export default function App() {
         "BAL QTY",
         "BAL. QTY",
       ]),
-      reportDate: parsedSetting.date || prev.reportDate || getTodayDateInput(),
-      settingDateTime: parsedSetting.dateTime || prev.settingDateTime,
+      reportDate: parsedSetting.date || getTodayDateInput(),
+      settingDateTime: parsedSetting.dateTime || "",
       rows: autoRows,
-    }));
+    });
 
+    setIsLoadedReport(false);
+    setLoadedDocId("");
     setHasSelectedExistingLot(true);
     setIsEditMode(false);
     setShowLotDropdown(false);
@@ -831,12 +931,74 @@ export default function App() {
     }
   };
 
+  // Load a partially filled 1st-process sheet by ISSUE NO. + RMI NO (on Enter)
+  const handleLoadPendingByIssueRmi = async () => {
+    const issueNo = form.issueNo.trim();
+    const rmiNo = form.rmiNo.trim();
+    if (!issueNo || !rmiNo) {
+      showToast("Enter both ISSUE NO. and RMI NO, then press Enter", "warning");
+      return;
+    }
+
+    const pendingId = buildPendingDocId(issueNo, rmiNo);
+    if (!pendingId) return;
+
+    try {
+      const snap = await getDoc(doc(db, REPORTS_COLLECTION, pendingId));
+      if (!snap.exists()) {
+        showToast(
+          `No saved partial sheet found for Issue ${issueNo} / RMI ${rmiNo}`,
+          "info"
+        );
+        return;
+      }
+
+      const data = snap.data();
+      const restoredRows = Array.isArray(data.rows)
+        ? data.rows.map((r) => {
+            if (Array.isArray(r)) return r;
+            const arr = createEmptyRow();
+            for (let i = 0; i < TOTAL_COLS; i++) {
+              arr[i] = r[`c${i}`] ?? "";
+            }
+            return arr;
+          })
+        : Array.from({ length: DEFAULT_ROW_COUNT }, createEmptyRow);
+
+      const restoredSettingHistory =
+        Array.isArray(data.settingHistory) && data.settingHistory.length === 5
+          ? data.settingHistory.map((item) => ({
+              status: String(item?.status ?? ""),
+              remarks: String(item?.remarks ?? ""),
+            }))
+          : createEmptySettingHistory();
+
+      setForm({
+        ...createInitialState(""),
+        ...data,
+        inspectionReportNo: "",
+        lotNumber: "",
+        settingHistory: restoredSettingHistory,
+        rows: restoredRows,
+      });
+      setIsLoadedReport(true);
+      setLoadedDocId(pendingId);
+      setHasSelectedExistingLot(false);
+      setIsEditMode(false);
+      showToast(`Loaded partial sheet (Issue ${issueNo} / RMI ${rmiNo})`, "success");
+    } catch (err) {
+      console.error("Failed to load partial sheet:", err);
+      showToast("Error loading saved sheet", "error");
+    }
+  };
+
   // Save current report to Firestore.
-  // - Multi-day / manual mode (no existing Lot selected from dropdown):
-  //   ALWAYS saves progress as a DRAFT (DRAFT-01, DRAFT-02...) until the ENTIRE sheet
-  //   is completely filled (ignoring Inspection Report No.).
-  //   Once completely filled, generates unique Lot No = RMI NO + Month code (A-L) + Date (DD) + J-{seq},
-  //   deletes the old draft (if any), and does NOT generate an Inspection Report No. (YQA-IR-XX).
+  // - Multi-day / 1st process mode (no existing Lot selected from dropdown):
+  //   NO DRAFT-XX ID is generated! Partial progress is saved under ISSUE NO. + RMI NO
+  //   and can be reopened anytime by entering ISSUE NO. + RMI NO and pressing Enter.
+  //   Once the ENTIRE sheet is completely filled (ignoring Inspection Report No.),
+  //   generates unique Lot No = RMI NO + Month code (A-L) + Date (DD) + J-{seq},
+  //   removes the pending doc, shows a persistent popup, and does NOT generate YQA-IR-XX.
   // - Normal IR mode (existing Lot selected from dropdown):
   //   atomically reserves the next unique YQA-IR-XX number.
   const handleSaveReport = async () => {
@@ -857,7 +1019,7 @@ export default function App() {
       };
 
       // Case 1: Updating an already-completed saved report (IR report or finalized Lot report)
-      if (isLoadedReport && !isDraftReport) {
+      if (isLoadedReport && !isPendingReport) {
         const existingId = (
           loadedDocId ||
           form.inspectionReportNo.trim() ||
@@ -872,7 +1034,7 @@ export default function App() {
         return;
       }
 
-      // Case 2: Manual / Multi-day entry (not linked to an existing sheet Lot No.)
+      // Case 2: Manual / Multi-day 1st process entry (not linked to an existing sheet Lot No.)
       if (!hasSelectedExistingLot) {
         // 2a: Whole sheet IS complete -> finalize & generate Lot No (NO Inspection Report No.)
         if (isSheetCompleteForLot) {
@@ -916,11 +1078,13 @@ export default function App() {
             return candidateLot;
           });
 
-          // Remove the temporary draft document once finalized under its Lot No
-          if (isDraftReport && loadedDocId) {
-            const oldDraftId = loadedDocId;
-            await deleteDoc(doc(db, REPORTS_COLLECTION, oldDraftId));
-            setSavedDraftList((prev) => prev.filter((id) => id !== oldDraftId));
+          // Remove the temporary pending doc once finalized under its Lot No
+          const pendingToDelete = isPendingReport
+            ? loadedDocId
+            : buildPendingDocId(form.issueNo, form.rmiNo);
+          if (pendingToDelete && savedPendingIds.includes(pendingToDelete)) {
+            await deleteDoc(doc(db, REPORTS_COLLECTION, pendingToDelete));
+            setSavedPendingIds((prev) => prev.filter((id) => id !== pendingToDelete));
           }
 
           setSavedLotIds((prev) => Array.from(new Set([...prev, generatedLotNo])));
@@ -932,6 +1096,7 @@ export default function App() {
           setIsLoadedReport(true);
           setLoadedDocId(generatedLotNo);
           setHasSelectedExistingLot(false);
+          setGeneratedLotPopup(generatedLotNo);
           showToast(
             `Sheet complete! Saved & generated Lot No: ${generatedLotNo}`,
             "success"
@@ -939,75 +1104,37 @@ export default function App() {
           return;
         }
 
-        // 2b: Sheet is NOT completely filled yet -> ALWAYS save progress as DRAFT (no Lot No yet)
-        if (isDraftReport && loadedDocId) {
-          await setDoc(doc(db, REPORTS_COLLECTION, loadedDocId), {
-            ...basePayload,
-            lotNumber: "",
-            inspectionReportNo: "",
-            reportType: "LOT_ISSUE",
-            status: "DRAFT",
-          });
+        // 2b: Sheet is NOT complete yet -> save directly under ISSUE NO. + RMI NO (NO Draft ID!)
+        const pendingId = buildPendingDocId(form.issueNo, form.rmiNo);
+        if (!pendingId) {
           showToast(
-            `Draft updated (${loadedDocId}) — ${missingFieldsForLot.length} field(s) left before Lot No.`,
-            "info"
+            "Enter ISSUE NO. and RMI NO to save progress (reopen later with Enter)",
+            "warning"
           );
           return;
         }
 
-        // Create a brand-new draft doc atomically
-        const draftCounterRef = doc(db, COUNTER_DOC_PATH[0], "draftReports");
-        const fallbackDraftMax = savedDraftList.reduce(
-          (max, id) => Math.max(max, parseDraftNumber(id)),
-          0
-        );
-
-        const draftId = await runTransaction(db, async (transaction) => {
-          const counterSnap = await transaction.get(draftCounterRef);
-          const storedLast = counterSnap.exists()
-            ? Number(counterSnap.data()?.lastNumber ?? 0)
-            : fallbackDraftMax;
-
-          let nextNum = Math.max(storedLast, fallbackDraftMax) + 1;
-          let candidateId = formatDraftId(nextNum);
-          let candidateRef = doc(db, REPORTS_COLLECTION, candidateId);
-          let candidateSnap = await transaction.get(candidateRef);
-
-          while (candidateSnap.exists()) {
-            nextNum += 1;
-            candidateId = formatDraftId(nextNum);
-            candidateRef = doc(db, REPORTS_COLLECTION, candidateId);
-            candidateSnap = await transaction.get(candidateRef);
-          }
-
-          transaction.set(draftCounterRef, { lastNumber: nextNum }, { merge: true });
-          transaction.set(candidateRef, {
-            ...basePayload,
-            lotNumber: "",
-            inspectionReportNo: "",
-            reportType: "LOT_ISSUE",
-            status: "DRAFT",
-            createdAt: new Date().toISOString(),
-          });
-
-          return candidateId;
+        const isExistingPending = savedPendingIds.includes(pendingId) || loadedDocId === pendingId;
+        await setDoc(doc(db, REPORTS_COLLECTION, pendingId), {
+          ...basePayload,
+          lotNumber: "",
+          inspectionReportNo: "",
+          reportType: "LOT_ISSUE",
+          status: "IN_PROGRESS",
+          ...(isExistingPending ? {} : { createdAt: new Date().toISOString() }),
         });
 
-        setSavedDraftList((prev) =>
-          Array.from(new Set([...prev, draftId])).sort(
-            (a, b) => parseDraftNumber(a) - parseDraftNumber(b)
-          )
-        );
+        setSavedPendingIds((prev) => Array.from(new Set([...prev, pendingId])));
         setForm((prev) => ({
           ...prev,
           lotNumber: "",
           inspectionReportNo: "",
         }));
         setIsLoadedReport(true);
-        setLoadedDocId(draftId);
+        setLoadedDocId(pendingId);
         setHasSelectedExistingLot(false);
         showToast(
-          `Draft saved (${draftId}) — Lot No. will generate when sheet is complete`,
+          `Progress saved for Issue ${form.issueNo.trim()} / RMI ${form.rmiNo.trim()} — ${missingFieldsForLot.length} field(s) left before Lot No.`,
           "info"
         );
         return;
@@ -1202,7 +1329,9 @@ export default function App() {
                 </>
               ) : (
                 <>
-                  {isDraftReport ? `${loadedDocId}` : "Draft"}
+                  {isPendingReport
+                    ? `Issue ${form.issueNo || "?"} / RMI ${form.rmiNo || "?"}`
+                    : "In Progress"}
                   <span className="ml-1 font-normal text-amber-300/80">
                     ({missingFieldsForLot.length} left for Lot No)
                   </span>
@@ -1283,6 +1412,62 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      {/* Persistent Modal Popup when a new Lot No. is generated (closes only on explicit button click) */}
+      {generatedLotPopup && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/60 backdrop-blur-[1px] p-4 print:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="lot-generated-title"
+        >
+          <div className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden">
+            <div className="flex items-center justify-between px-5 py-3.5 bg-emerald-600 text-white">
+              <h2
+                id="lot-generated-title"
+                className="text-sm font-bold tracking-wide"
+              >
+                Lot Number Generated
+              </h2>
+              <button
+                type="button"
+                onClick={() => setGeneratedLotPopup("")}
+                aria-label="Close popup"
+                className="w-7 h-7 inline-flex items-center justify-center rounded-full hover:bg-emerald-500 text-white text-lg font-bold leading-none cursor-pointer transition-colors"
+              >
+                &times;
+              </button>
+            </div>
+            <div className="p-6 text-center space-y-4">
+              <p className="text-xs font-medium text-slate-600">
+                Report complete aur save ho gayi hai. Aapka naya Lot Number:
+              </p>
+              <div className="px-4 py-3 rounded-lg bg-slate-100 border border-slate-300 text-2xl font-extrabold tracking-wider text-slate-950 select-all">
+                {generatedLotPopup}
+              </div>
+              <div className="flex items-center justify-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(generatedLotPopup);
+                    showToast(`Copied ${generatedLotPopup}`, "info");
+                  }}
+                  className="text-xs font-semibold px-4 py-2 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 cursor-pointer transition-colors"
+                >
+                  Copy Lot No.
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGeneratedLotPopup("")}
+                  className="text-xs font-bold px-5 py-2 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer transition-colors"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Top-Center Toast Notification */}
       {toast && (
@@ -1675,6 +1860,20 @@ export default function App() {
                           placeholder={placeholder}
                           value={form[field]}
                           onChange={(e) => updateField(field, e.target.value)}
+                          onKeyDown={(e) => {
+                            if (
+                              e.key === "Enter" &&
+                              (field === "issueNo" || field === "rmiNo")
+                            ) {
+                              e.preventDefault();
+                              handleLoadPendingByIssueRmi();
+                            }
+                          }}
+                          title={
+                            field === "issueNo" || field === "rmiNo"
+                              ? "Press Enter with ISSUE NO. & RMI NO filled to reopen a saved partial sheet"
+                              : undefined
+                          }
                           aria-label={label}
                         />
                       </div>
