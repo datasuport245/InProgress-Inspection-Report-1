@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { collection, doc, getDoc, getDocs, runTransaction, setDoc } from "firebase/firestore";
+import { collection, deleteDoc, doc, getDoc, getDocs, runTransaction, setDoc } from "firebase/firestore";
 import { db } from "./firebase";
 import { fetchSheetCsv } from "./utils/csvParser";
 import PrintView from "./components/PrintView";
@@ -104,6 +104,16 @@ const getMaxLotSequence = (prefix, lotIds) => {
   return maxSeq;
 };
 
+const formatDraftId = (num) => `DRAFT-${String(num).padStart(2, "0")}`;
+
+const parseDraftNumber = (idStr) => {
+  const match = String(idStr ?? "")
+    .trim()
+    .toUpperCase()
+    .match(/^DRAFT-(\d+)$/);
+  return match ? parseInt(match[1], 10) : 0;
+};
+
 const formatIrNumber = (num) => `YQA-IR-${String(num).padStart(2, "0")}`;
 
 const parseIrNumber = (irStr) => {
@@ -154,6 +164,11 @@ const parseExcelDateTime = (raw) => {
   return { date: "", dateTime: "" };
 };
 
+const createEmptySettingHistory = () =>
+  Array.from({ length: 5 }, () => ({ status: "", remarks: "" }));
+
+const SETTING_ORDINALS = ["1st", "2nd", "3rd", "4th", "5th"];
+
 const createInitialState = (irNo = "YQA-IR-01") => ({
   inspectionReportNo: irNo,
   operationTitle: "1st OPERATION",
@@ -176,6 +191,7 @@ const createInitialState = (irNo = "YQA-IR-01") => ({
   productionQty: "",
   balanceQty: "",
   settingDateTime: "",
+  settingHistory: createEmptySettingHistory(),
   inspectionDates: Array(6).fill(""),
   inspectionTimes: Array(6).fill(""),
   rows: Array.from({ length: DEFAULT_ROW_COUNT }, createEmptyRow),
@@ -215,6 +231,7 @@ export default function App() {
   const [issueDetails, setIssueDetails] = useState([]);
   const [partDetails, setPartDetails] = useState([]);
   const [savedIrList, setSavedIrList] = useState([]);
+  const [savedDraftList, setSavedDraftList] = useState([]);
   const [savedLotIds, setSavedLotIds] = useState([]);
   const [dbLoading, setDbLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -297,14 +314,21 @@ export default function App() {
       }
 
       let irIds = [];
+      let draftIds = [];
       let lotReportIds = [];
       if (reportRes.status === "fulfilled") {
         const allDocIds = reportRes.value.docs.map((d) => d.id);
         irIds = allDocIds
           .filter((id) => parseIrNumber(id) > 0)
           .sort((a, b) => parseIrNumber(a) - parseIrNumber(b));
-        lotReportIds = allDocIds.filter((id) => parseIrNumber(id) === 0);
+        draftIds = allDocIds
+          .filter((id) => parseDraftNumber(id) > 0)
+          .sort((a, b) => parseDraftNumber(a) - parseDraftNumber(b));
+        lotReportIds = allDocIds.filter(
+          (id) => parseIrNumber(id) === 0 && parseDraftNumber(id) === 0
+        );
         setSavedIrList(irIds);
+        setSavedDraftList(draftIds);
         setSavedLotIds(lotReportIds);
       } else {
         console.error("INSPECTION REPORTS load failed:", reportRes.reason);
@@ -395,15 +419,100 @@ export default function App() {
     return list.slice(0, 40);
   }, [form.lotNumber, issueDetails]);
 
-  // Filtered saved IR numbers
+  // Filtered saved IR numbers + Drafts + Lot reports
+  const allSavedReportIds = useMemo(
+    () => [...savedDraftList, ...savedIrList, ...savedLotIds],
+    [savedDraftList, savedIrList, savedLotIds]
+  );
+
   const filteredIrs = useMemo(() => {
     const q = form.inspectionReportNo.trim().toUpperCase();
-    if (!q) return savedIrList;
-    return savedIrList.filter((id) => id.toUpperCase().includes(q));
-  }, [form.inspectionReportNo, savedIrList]);
+    if (!q) return allSavedReportIds;
+    return allSavedReportIds.filter((id) => id.toUpperCase().includes(q));
+  }, [form.inspectionReportNo, allSavedReportIds]);
 
+  const isDraftReport = parseDraftNumber(loadedDocId) > 0;
+  const isCompletedLotReport =
+    isLoadedReport && !isDraftReport && parseIrNumber(loadedDocId) === 0;
   const isLotGenerationMode =
-    !isLoadedReport && !hasSelectedExistingLot && Boolean(form.rmiNo.trim());
+    !hasSelectedExistingLot && !isCompletedLotReport && Boolean(form.rmiNo.trim());
+
+  // How many Setting History steps are currently visible (1st always, +next only if previous is "Not OK", max 5)
+  const visibleSettingCount = useMemo(() => {
+    const history = Array.isArray(form.settingHistory)
+      ? form.settingHistory
+      : createEmptySettingHistory();
+    let count = 1;
+    for (let i = 0; i < 4; i++) {
+      if (history[i]?.status === "Not OK") {
+        count = i + 2;
+      } else {
+        break;
+      }
+    }
+    return count;
+  }, [form.settingHistory]);
+
+  const missingFieldsForLot = useMemo(() => {
+    const missing = [];
+    const requiredFields = [
+      ["partName", "Part Name"],
+      ["partNumber", "Part Number"],
+      ["customerName", "Customer Name"],
+      ["machineInfo", "Machine Name & Number"],
+      ["toolDieNumber", "Tool & Die Number"],
+      ["operatorName", "Operator Name"],
+      ["operationName", "Operation"],
+      ["issueNo", "ISSUE NO."],
+      ["rmSize", "SIZE"],
+      ["grade", "GRADE"],
+      ["rmiNo", "RMI NO"],
+      ["issueWt", "ISSUE WT"],
+      ["chWt", "CH WT."],
+      ["reqQty", "REQ. QTY"],
+      ["productionQty", "Production Qty"],
+      ["balanceQty", "Balance Quantity"],
+      ["operatorSign", "Operator Sign."],
+      ["qaInspSign", "Q.A. Insp. Sign"],
+      ["totalProdLeft", "Total Production (as per lot)"],
+      ["totalProdRight", "Balance Production (as per lot)"],
+      ["qtyGood", "Qty of Good / OK Material"],
+      ["qtyRejected", "Qty of Rejected Material"],
+      ["inspectedBy", "Inspected By"],
+      ["approvedBy", "Approved By"],
+    ];
+
+    for (const [key, label] of requiredFields) {
+      if (!String(form[key] ?? "").trim()) {
+        missing.push(label);
+      }
+    }
+
+    const hasTableData = form.rows.some((row) =>
+      row.some((cell) => String(cell ?? "").trim() !== "")
+    );
+    if (!hasTableData) {
+      missing.push("Inspection table rows");
+    }
+
+    const settingHistory = Array.isArray(form.settingHistory)
+      ? form.settingHistory
+      : createEmptySettingHistory();
+    for (let i = 0; i < visibleSettingCount; i++) {
+      const entry = settingHistory[i] || { status: "", remarks: "" };
+      if (!entry.status) {
+        missing.push(`${SETTING_ORDINALS[i]} Setting status (OK / Not OK)`);
+        break;
+      }
+      if (entry.status === "Not OK" && !String(entry.remarks ?? "").trim()) {
+        missing.push(`${SETTING_ORDINALS[i]} Setting remarks`);
+      }
+    }
+
+    return missing;
+  }, [form, visibleSettingCount]);
+
+  const isSheetCompleteForLot = missingFieldsForLot.length === 0;
 
   const previewGeneratedLotNo = useMemo(() => {
     if (!isLotGenerationMode) return "";
@@ -541,6 +650,39 @@ export default function App() {
     });
   };
 
+  const updateSettingHistoryStatus = (index, status) => {
+    setForm((prev) => {
+      const current = Array.isArray(prev.settingHistory)
+        ? prev.settingHistory
+        : createEmptySettingHistory();
+      const next = current.map((item, idx) => {
+        if (idx < index) return item;
+        if (idx === index) {
+          const nextStatus = item.status === status ? "" : status;
+          return {
+            status: nextStatus,
+            remarks: nextStatus === "Not OK" ? item.remarks : "",
+          };
+        }
+        // Reset downstream settings when an earlier setting is changed
+        return { status: "", remarks: "" };
+      });
+      return { ...prev, settingHistory: next };
+    });
+  };
+
+  const updateSettingHistoryRemarks = (index, remarks) => {
+    setForm((prev) => {
+      const current = Array.isArray(prev.settingHistory)
+        ? prev.settingHistory
+        : createEmptySettingHistory();
+      const next = current.map((item, idx) =>
+        idx === index ? { ...item, remarks } : item
+      );
+      return { ...prev, settingHistory: next };
+    });
+  };
+
   // Select a Lot No from Firestore ISSUE DETAILS and auto-fill header + PART DETAILS rows
   const handleSelectLot = (issue) => {
     const ypNo = String(issue["YP NO"] ?? "").trim();
@@ -664,10 +806,17 @@ export default function App() {
         : Array.from({ length: DEFAULT_ROW_COUNT }, createEmptyRow);
 
       const restoredIr = parseIrNumber(irId) > 0 ? irId : String(data.inspectionReportNo ?? "");
+      const restoredSettingHistory = Array.isArray(data.settingHistory) && data.settingHistory.length === 5
+        ? data.settingHistory.map((item) => ({
+            status: String(item?.status ?? ""),
+            remarks: String(item?.remarks ?? ""),
+          }))
+        : createEmptySettingHistory();
       setForm({
         ...createInitialState(restoredIr),
         ...data,
         inspectionReportNo: restoredIr,
+        settingHistory: restoredSettingHistory,
         rows: restoredRows,
       });
       setIsLoadedReport(true);
@@ -683,10 +832,13 @@ export default function App() {
   };
 
   // Save current report to Firestore.
-  // - If user manually entered Issue/RMI details WITHOUT selecting an existing Lot No:
-  //   generates a unique Lot No = RMI NO + Month code (A-L) + Date (DD) + J-{seq},
-  //   and does NOT generate an Inspection Report No. (YQA-IR-XX).
-  // - Otherwise (normal mode): atomically reserves the next unique YQA-IR-XX number.
+  // - Multi-day / manual mode (no existing Lot selected from dropdown):
+  //   ALWAYS saves progress as a DRAFT (DRAFT-01, DRAFT-02...) until the ENTIRE sheet
+  //   is completely filled (ignoring Inspection Report No.).
+  //   Once completely filled, generates unique Lot No = RMI NO + Month code (A-L) + Date (DD) + J-{seq},
+  //   deletes the old draft (if any), and does NOT generate an Inspection Report No. (YQA-IR-XX).
+  // - Normal IR mode (existing Lot selected from dropdown):
+  //   atomically reserves the next unique YQA-IR-XX number.
   const handleSaveReport = async () => {
     setSaving(true);
     try {
@@ -704,8 +856,8 @@ export default function App() {
         updatedAt: new Date().toISOString(),
       };
 
-      if (isLoadedReport) {
-        // Updating an already-loaded/saved report keeps its exact doc ID
+      // Case 1: Updating an already-completed saved report (IR report or finalized Lot report)
+      if (isLoadedReport && !isDraftReport) {
         const existingId = (
           loadedDocId ||
           form.inspectionReportNo.trim() ||
@@ -713,66 +865,155 @@ export default function App() {
         ).toUpperCase();
         await setDoc(doc(db, REPORTS_COLLECTION, existingId), {
           ...basePayload,
-          inspectionReportNo: parseIrNumber(existingId) > 0 ? existingId : form.inspectionReportNo,
+          inspectionReportNo:
+            parseIrNumber(existingId) > 0 ? existingId : form.inspectionReportNo,
         });
         showToast(`Updated ${existingId}!`, "success");
         return;
       }
 
-      if (isLotGenerationMode) {
-        // LOT GENERATION MODE: generate Lot No, DO NOT generate Inspection Report No.
-        const prefix = buildLotPrefix(form.rmiNo, form.reportDate);
-        const existingLots = [
-          ...issueDetails.map((item) => item["LOT NO"]),
-          ...savedLotIds,
-        ];
-        const fallbackSeq = getMaxLotSequence(prefix, existingLots);
-        const lotCounterRef = doc(db, COUNTER_DOC_PATH[0], "lotNumbers");
+      // Case 2: Manual / Multi-day entry (not linked to an existing sheet Lot No.)
+      if (!hasSelectedExistingLot) {
+        // 2a: Whole sheet IS complete -> finalize & generate Lot No (NO Inspection Report No.)
+        if (isSheetCompleteForLot) {
+          const prefix = buildLotPrefix(form.rmiNo, form.reportDate);
+          const existingLots = [
+            ...issueDetails.map((item) => item["LOT NO"]),
+            ...savedLotIds,
+          ];
+          const fallbackSeq = getMaxLotSequence(prefix, existingLots);
+          const lotCounterRef = doc(db, COUNTER_DOC_PATH[0], "lotNumbers");
 
-        const generatedLotNo = await runTransaction(db, async (transaction) => {
-          const counterSnap = await transaction.get(lotCounterRef);
+          const generatedLotNo = await runTransaction(db, async (transaction) => {
+            const counterSnap = await transaction.get(lotCounterRef);
+            const storedLast = counterSnap.exists()
+              ? Number(counterSnap.data()?.[prefix] ?? 0)
+              : 0;
+
+            let nextSeq = Math.max(storedLast, fallbackSeq) + 1;
+            let candidateLot = `${prefix}${nextSeq}`;
+            let candidateRef = doc(db, REPORTS_COLLECTION, candidateLot);
+            let candidateSnap = await transaction.get(candidateRef);
+
+            while (candidateSnap.exists()) {
+              nextSeq += 1;
+              candidateLot = `${prefix}${nextSeq}`;
+              candidateRef = doc(db, REPORTS_COLLECTION, candidateLot);
+              candidateSnap = await transaction.get(candidateRef);
+            }
+
+            transaction.set(lotCounterRef, { [prefix]: nextSeq }, { merge: true });
+            transaction.set(candidateRef, {
+              ...basePayload,
+              lotNumber: candidateLot,
+              inspectionReportNo: "",
+              reportType: "LOT_ISSUE",
+              status: "COMPLETED",
+              createdAt: new Date().toISOString(),
+              completedAt: new Date().toISOString(),
+            });
+
+            return candidateLot;
+          });
+
+          // Remove the temporary draft document once finalized under its Lot No
+          if (isDraftReport && loadedDocId) {
+            const oldDraftId = loadedDocId;
+            await deleteDoc(doc(db, REPORTS_COLLECTION, oldDraftId));
+            setSavedDraftList((prev) => prev.filter((id) => id !== oldDraftId));
+          }
+
+          setSavedLotIds((prev) => Array.from(new Set([...prev, generatedLotNo])));
+          setForm((prev) => ({
+            ...prev,
+            lotNumber: generatedLotNo,
+            inspectionReportNo: "",
+          }));
+          setIsLoadedReport(true);
+          setLoadedDocId(generatedLotNo);
+          setHasSelectedExistingLot(false);
+          showToast(
+            `Sheet complete! Saved & generated Lot No: ${generatedLotNo}`,
+            "success"
+          );
+          return;
+        }
+
+        // 2b: Sheet is NOT completely filled yet -> ALWAYS save progress as DRAFT (no Lot No yet)
+        if (isDraftReport && loadedDocId) {
+          await setDoc(doc(db, REPORTS_COLLECTION, loadedDocId), {
+            ...basePayload,
+            lotNumber: "",
+            inspectionReportNo: "",
+            reportType: "LOT_ISSUE",
+            status: "DRAFT",
+          });
+          showToast(
+            `Draft updated (${loadedDocId}) — ${missingFieldsForLot.length} field(s) left before Lot No.`,
+            "info"
+          );
+          return;
+        }
+
+        // Create a brand-new draft doc atomically
+        const draftCounterRef = doc(db, COUNTER_DOC_PATH[0], "draftReports");
+        const fallbackDraftMax = savedDraftList.reduce(
+          (max, id) => Math.max(max, parseDraftNumber(id)),
+          0
+        );
+
+        const draftId = await runTransaction(db, async (transaction) => {
+          const counterSnap = await transaction.get(draftCounterRef);
           const storedLast = counterSnap.exists()
-            ? Number(counterSnap.data()?.[prefix] ?? 0)
-            : 0;
+            ? Number(counterSnap.data()?.lastNumber ?? 0)
+            : fallbackDraftMax;
 
-          let nextSeq = Math.max(storedLast, fallbackSeq) + 1;
-          let candidateLot = `${prefix}${nextSeq}`;
-          let candidateRef = doc(db, REPORTS_COLLECTION, candidateLot);
+          let nextNum = Math.max(storedLast, fallbackDraftMax) + 1;
+          let candidateId = formatDraftId(nextNum);
+          let candidateRef = doc(db, REPORTS_COLLECTION, candidateId);
           let candidateSnap = await transaction.get(candidateRef);
 
           while (candidateSnap.exists()) {
-            nextSeq += 1;
-            candidateLot = `${prefix}${nextSeq}`;
-            candidateRef = doc(db, REPORTS_COLLECTION, candidateLot);
+            nextNum += 1;
+            candidateId = formatDraftId(nextNum);
+            candidateRef = doc(db, REPORTS_COLLECTION, candidateId);
             candidateSnap = await transaction.get(candidateRef);
           }
 
-          transaction.set(lotCounterRef, { [prefix]: nextSeq }, { merge: true });
+          transaction.set(draftCounterRef, { lastNumber: nextNum }, { merge: true });
           transaction.set(candidateRef, {
             ...basePayload,
-            lotNumber: candidateLot,
+            lotNumber: "",
             inspectionReportNo: "",
             reportType: "LOT_ISSUE",
+            status: "DRAFT",
             createdAt: new Date().toISOString(),
           });
 
-          return candidateLot;
+          return candidateId;
         });
 
-        setSavedLotIds((prev) => Array.from(new Set([...prev, generatedLotNo])));
+        setSavedDraftList((prev) =>
+          Array.from(new Set([...prev, draftId])).sort(
+            (a, b) => parseDraftNumber(a) - parseDraftNumber(b)
+          )
+        );
         setForm((prev) => ({
           ...prev,
-          lotNumber: generatedLotNo,
+          lotNumber: "",
           inspectionReportNo: "",
         }));
         setIsLoadedReport(true);
-        setLoadedDocId(generatedLotNo);
+        setLoadedDocId(draftId);
         setHasSelectedExistingLot(false);
-        showToast(`Saved! Generated Lot No: ${generatedLotNo}`, "success");
+        showToast(
+          `Draft saved (${draftId}) — Lot No. will generate when sheet is complete`,
+          "info"
+        );
         return;
       }
 
-      // NORMAL IR REPORT MODE: atomically reserve the next unique YQA-IR-XX number
+      // Case 3: NORMAL IR REPORT MODE (existing Lot selected): atomically reserve next YQA-IR-XX
       const counterRef = doc(db, COUNTER_DOC_PATH[0], COUNTER_DOC_PATH[1]);
       const fallbackMax = savedIrList.reduce(
         (max, id) => Math.max(max, parseIrNumber(id)),
@@ -788,7 +1029,6 @@ export default function App() {
         let nextNumber = Math.max(currentLast, fallbackMax) + 1;
         let candidateId = formatIrNumber(nextNumber);
 
-        // Safety check in case a report doc already exists manually
         let candidateRef = doc(db, REPORTS_COLLECTION, candidateId);
         let candidateSnap = await transaction.get(candidateRef);
         while (candidateSnap.exists()) {
@@ -955,13 +1195,22 @@ export default function App() {
             }`}
           >
             {isLotGenerationMode ? (
-              <>
-                Lot: {previewGeneratedLotNo}
-                <span className="ml-1 font-normal text-amber-300/80">(auto on save)</span>
-              </>
+              isSheetCompleteForLot ? (
+                <>
+                  Lot: {previewGeneratedLotNo}
+                  <span className="ml-1 font-normal text-amber-300/80">(ready on save)</span>
+                </>
+              ) : (
+                <>
+                  {isDraftReport ? `${loadedDocId}` : "Draft"}
+                  <span className="ml-1 font-normal text-amber-300/80">
+                    ({missingFieldsForLot.length} left for Lot No)
+                  </span>
+                </>
+              )
             ) : (
               <>
-                {form.inspectionReportNo || (loadedDocId ? `Lot: ${loadedDocId}` : "—")}
+                {form.inspectionReportNo || (loadedDocId ? loadedDocId : "—")}
                 {!isLoadedReport && (
                   <span className="ml-1 font-normal text-indigo-300/80">(auto)</span>
                 )}
@@ -1359,7 +1608,7 @@ export default function App() {
                       </button>
                     </div>
 
-                    {showIrDropdown && savedIrList.length > 0 && (
+                    {showIrDropdown && allSavedReportIds.length > 0 && (
                       <div className="absolute right-0 top-full mt-0.5 w-[200px] max-h-48 overflow-y-auto bg-white border border-slate-300 rounded-md shadow-xl z-40 print:hidden">
                         <div className="sticky top-0 bg-slate-100 px-2.5 py-1 text-[10px] font-bold text-slate-600 border-b border-slate-200">
                           Saved Reports ({filteredIrs.length})
@@ -1704,8 +1953,15 @@ export default function App() {
               </tr>
 
               <tr className="h-[32px] print:h-[25px]">
-                <td colSpan={6} className={`${lightShaded} text-center font-bold`}>
-                  Total Production (as per lot)
+                <td colSpan={3} className={`${lightShaded} text-center font-bold text-[10.5px] leading-[1.15] px-1 py-0.5`}>
+                  Total Production
+                  <br />
+                  (as per lot)
+                </td>
+                <td colSpan={3} className={`${lightShaded} text-center font-bold text-[10.5px] leading-[1.15] px-1 py-0.5`}>
+                  Balance Production
+                  <br />
+                  (as per lot)
                 </td>
                 <td colSpan={3} className={`${lightShaded} text-left font-bold text-[10.5px] leading-[1.15] px-1.5 py-0.5`}>
                   Qty of Good / OK
@@ -1727,18 +1983,20 @@ export default function App() {
               </tr>
 
               <tr className="h-[32px] print:h-[25px]">
-                <td colSpan={4} className={cellBorder}>
+                <td colSpan={3} className={cellBorder}>
                   <input
                     type="text"
-                    className={`${baseInput} px-2`}
+                    className={`${baseInput} text-center font-semibold`}
+                    placeholder="Total prod."
                     value={form.totalProdLeft}
                     onChange={(e) => updateField("totalProdLeft", e.target.value)}
                   />
                 </td>
-                <td colSpan={2} className={cellBorder}>
+                <td colSpan={3} className={cellBorder}>
                   <input
                     type="text"
                     className={`${baseInput} text-center font-semibold`}
+                    placeholder="Balance prod."
                     value={form.totalProdRight}
                     onChange={(e) => updateField("totalProdRight", e.target.value)}
                   />
@@ -1794,6 +2052,82 @@ export default function App() {
                     </td>
                   );
                 })}
+              </tr>
+
+              {/* SETTING HISTORY (1st to 5th progressive OK / Not OK) */}
+              <tr>
+                <td colSpan={20} className={`${cellBorder} bg-white`}>
+                  <div className="flex flex-col divide-y divide-slate-200">
+                    <div className="flex items-center justify-between px-2 py-1 bg-slate-100 border-b border-slate-300">
+                      <span className="font-bold text-[11px] text-slate-800">
+                        Setting History
+                      </span>
+                      <span className="text-[10px] text-slate-500">
+                        Select OK to approve, or Not OK to add remarks and unlock next setting (max 5)
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-slate-300">
+                      {Array.from({ length: visibleSettingCount }, (_, idx) => {
+                        const entry = (form.settingHistory && form.settingHistory[idx]) || {
+                          status: "",
+                          remarks: "",
+                        };
+                        const isOk = entry.status === "OK";
+                        const isNotOk = entry.status === "Not OK";
+                        return (
+                          <div
+                            key={idx}
+                            className={`p-2 flex flex-col gap-1.5 ${
+                              isOk
+                                ? "bg-emerald-50/60"
+                                : isNotOk
+                                ? "bg-rose-50/60"
+                                : "bg-white"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[10.5px] font-bold text-slate-900">
+                                {SETTING_ORDINALS[idx]} Setting
+                              </span>
+                              <div className="flex items-center gap-2.5">
+                                <label className="inline-flex items-center gap-1 cursor-pointer select-none text-[10.5px] font-bold text-emerald-800">
+                                  <input
+                                    type="checkbox"
+                                    className="w-3.5 h-3.5 accent-emerald-600 cursor-pointer"
+                                    checked={isOk}
+                                    onChange={() => updateSettingHistoryStatus(idx, "OK")}
+                                  />
+                                  OK
+                                </label>
+                                <label className="inline-flex items-center gap-1 cursor-pointer select-none text-[10.5px] font-bold text-rose-700">
+                                  <input
+                                    type="checkbox"
+                                    className="w-3.5 h-3.5 accent-rose-600 cursor-pointer"
+                                    checked={isNotOk}
+                                    onChange={() => updateSettingHistoryStatus(idx, "Not OK")}
+                                  />
+                                  Not OK
+                                </label>
+                              </div>
+                            </div>
+                            {isNotOk && (
+                              <input
+                                type="text"
+                                className="w-full text-[10.5px] border border-rose-300 rounded bg-white px-2 py-1 outline-none focus:border-rose-500 focus:ring-1 focus:ring-rose-300"
+                                placeholder={`Enter remarks for ${SETTING_ORDINALS[idx]} setting (required)`}
+                                value={entry.remarks}
+                                onChange={(e) =>
+                                  updateSettingHistoryRemarks(idx, e.target.value)
+                                }
+                                aria-label={`${SETTING_ORDINALS[idx]} setting remarks`}
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </td>
               </tr>
 
               <tr className="h-[32px] print:h-[25px]">
