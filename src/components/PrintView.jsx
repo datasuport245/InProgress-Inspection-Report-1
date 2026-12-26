@@ -176,6 +176,39 @@ export default function PrintView({ form }) {
                 </td>
               </tr>
 
+              {/* ROW 5B: ISSUE & MATERIAL DETAILS STRIP */}
+              <tr>
+                <td colSpan={20} className="border border-black p-0">
+                  <div className="grid grid-cols-[1.15fr_0.9fr_1.05fr_1.15fr_0.9fr_0.9fr_0.95fr_1.05fr_1.05fr] w-full divide-x divide-black">
+                    {[
+                      { label: "ISSUE NO.", value: form.issueNo },
+                      { label: "SIZE", value: form.rmSize },
+                      { label: "GRADE", value: form.grade },
+                      { label: "RMI NO", value: form.rmiNo },
+                      { label: "ISSUE WT", value: form.issueWt },
+                      { label: "CH WT.", value: form.chWt },
+                      { label: "REQ. QTY", value: form.reqQty, groupStart: true },
+                      { label: "Production Qty", value: form.productionQty },
+                      { label: "Balance Quantity", value: form.balanceQty },
+                    ].map(({ label, value, groupStart }) => (
+                      <div
+                        key={label}
+                        className={`flex flex-col min-w-0 ${
+                          groupStart ? "border-l-[1.5px] border-l-black" : ""
+                        }`}
+                      >
+                        <div className="bg-[#f5f5f5] print-exact px-1 py-[1.5px] text-[7.5px] font-bold text-center border-b border-black whitespace-nowrap leading-[1.1]">
+                          {label}
+                        </div>
+                        <div className="px-1 py-[2px] min-h-[15px] text-[8.5px] font-semibold text-center leading-[1.1] break-words">
+                          {value}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </td>
+              </tr>
+
               {/* ROWS 6-8: TABLE COLUMN HEADERS */}
               <tr className="h-[22px]">
                 <th rowSpan={3} className={`${shaded} text-center font-bold text-[9.5px] px-0.5`}>
@@ -321,8 +354,15 @@ export default function PrintView({ form }) {
               </tr>
 
               <tr className="h-[23px]">
-                <td colSpan={6} className={`${light} text-center font-bold`}>
-                  Total Production (as per lot)
+                <td colSpan={3} className={`${light} text-center font-bold text-[8.5px] leading-[1.1] px-0.5`}>
+                  Total Production
+                  <br />
+                  (as per lot)
+                </td>
+                <td colSpan={3} className={`${light} text-center font-bold text-[8.5px] leading-[1.1] px-0.5`}>
+                  Balance Production
+                  <br />
+                  (as per lot)
                 </td>
                 <td colSpan={3} className={`${light} text-left font-bold text-[9px] leading-[1.1] px-1`}>
                   Qty of Good / OK
@@ -338,10 +378,10 @@ export default function PrintView({ form }) {
               </tr>
 
               <tr className="h-[23px]">
-                <td colSpan={4} className={`${cell} px-1.5`}>
+                <td colSpan={3} className={`${cell} text-center font-semibold px-1`}>
                   {form.totalProdLeft}
                 </td>
-                <td colSpan={2} className={`${cell} text-center font-semibold`}>
+                <td colSpan={3} className={`${cell} text-center font-semibold px-1`}>
                   {form.totalProdRight}
                 </td>
                 <td colSpan={3} className={`${light} text-left font-bold text-[9px] leading-[1.1] px-1`}>
@@ -375,6 +415,33 @@ export default function PrintView({ form }) {
                     </td>
                   );
                 })}
+              </tr>
+
+              {/* SETTING HISTORY */}
+              <tr className="text-[8.5px]">
+                <td colSpan={20} className={`${cell} p-0`}>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 px-1.5 py-0.5">
+                    <span className="font-bold">Setting History:</span>
+                    {(Array.isArray(form.settingHistory) ? form.settingHistory : [])
+                      .map((entry, idx) => ({ ...entry, idx }))
+                      .filter((entry) => entry.status || entry.idx === 0)
+                      .map((entry) => {
+                        const ord = ["1st", "2nd", "3rd", "4th", "5th"][entry.idx];
+                        return (
+                          <span key={entry.idx} className="whitespace-nowrap">
+                            <span className="font-bold">{ord}:</span>{" "}
+                            <span>
+                              {entry.status === "OK"
+                                ? "☑ OK"
+                                : entry.status === "Not OK"
+                                ? `☑ Not OK${entry.remarks ? ` (${entry.remarks})` : ""}`
+                                : "☐ OK  ☐ Not OK"}
+                            </span>
+                          </span>
+                        );
+                      })}
+                  </div>
+                </td>
               </tr>
 
               <tr className="h-[23px]">
