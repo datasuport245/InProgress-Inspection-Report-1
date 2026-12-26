@@ -73,14 +73,22 @@ export function parseCsvToObjects(csvText) {
   return objects;
 }
 
-export async function fetchSheetCsv(url) {
+export async function fetchSheetCsv(url, timeoutMs = 4000) {
   const sep = url.includes("?") ? "&" : "?";
-  const res = await fetch(`${url}${sep}_t=${Date.now()}`, {
-    cache: "no-store",
-  });
-  if (!res.ok) {
-    throw new Error(`CSV fetch failed (${res.status})`);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(`${url}${sep}_t=${Date.now()}`, {
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`CSV fetch failed (${res.status})`);
+    }
+    const text = await res.text();
+    return parseCsvToObjects(text);
+  } finally {
+    clearTimeout(timer);
   }
-  const text = await res.text();
-  return parseCsvToObjects(text);
 }

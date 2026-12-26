@@ -201,33 +201,55 @@ export default function App() {
           .sort((a, b) => (a._rowIndex ?? 0) - (b._rowIndex ?? 0));
       };
 
-      const [issues, parts, reportSnap, counterSnap] = await Promise.all([
+      const [issuesRes, partsRes, reportRes, counterRes] = await Promise.allSettled([
         fetchIssues(),
         fetchParts(),
         getDocs(collection(db, REPORTS_COLLECTION)),
         getDoc(doc(db, COUNTER_DOC_PATH[0], COUNTER_DOC_PATH[1])),
       ]);
 
-      const irIds = reportSnap.docs
-        .map((d) => d.id)
-        .filter((id) => parseIrNumber(id) > 0)
-        .sort((a, b) => parseIrNumber(a) - parseIrNumber(b));
+      const errors = [];
 
-      setIssueDetails(issues);
-      setPartDetails(parts);
-      setSavedIrList(irIds);
+      if (issuesRes.status === "fulfilled") {
+        setIssueDetails(issuesRes.value);
+      } else {
+        console.error("ISSUE DETAILS load failed:", issuesRes.reason);
+        errors.push(`ISSUE DETAILS: ${issuesRes.reason?.code || issuesRes.reason?.message || "failed"}`);
+      }
 
+      if (partsRes.status === "fulfilled") {
+        setPartDetails(partsRes.value);
+      } else {
+        console.error("PART DETAILS load failed:", partsRes.reason);
+        errors.push(`PART DETAILS: ${partsRes.reason?.code || partsRes.reason?.message || "failed"}`);
+      }
+
+      let irIds = [];
+      if (reportRes.status === "fulfilled") {
+        irIds = reportRes.value.docs
+          .map((d) => d.id)
+          .filter((id) => parseIrNumber(id) > 0)
+          .sort((a, b) => parseIrNumber(a) - parseIrNumber(b));
+        setSavedIrList(irIds);
+      } else {
+        console.error("INSPECTION REPORTS load failed:", reportRes.reason);
+        errors.push(`REPORTS: ${reportRes.reason?.code || reportRes.reason?.message || "failed"}`);
+      }
+
+      const counterNum =
+        counterRes.status === "fulfilled" && counterRes.value.exists()
+          ? Number(counterRes.value.data()?.lastNumber ?? 0)
+          : 0;
       const maxSavedNum = irIds.reduce((max, id) => Math.max(max, parseIrNumber(id)), 0);
-      const counterNum = counterSnap.exists()
-        ? Number(counterSnap.data()?.lastNumber ?? 0)
-        : 0;
       const nextIr = formatIrNumber(Math.max(maxSavedNum, counterNum) + 1);
       setForm((prev) => ({
         ...prev,
         inspectionReportNo: prev.lotNumber ? prev.inspectionReportNo : nextIr,
       }));
 
-      if (isManualSync) {
+      if (errors.length > 0) {
+        showToast(errors[0], "error");
+      } else if (isManualSync) {
         showToast("Sheet data synced!", "success");
       }
     } catch (err) {
