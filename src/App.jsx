@@ -785,6 +785,7 @@ export default function App() {
                     <span>)</span>
                   </div>
                   {/* Print clean single-line title */}
+                  
                   <div className="hidden print:block font-['Trebuchet_MS',Arial,Helvetica,sans-serif] text-[18px] font-extrabold tracking-[0.4px] text-black whitespace-nowrap">
                     INPROCESS INSPECTION REPORT ({form.operationTitle || "1st OPERATION"})
                   </div>
