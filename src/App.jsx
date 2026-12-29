@@ -4,6 +4,7 @@ import { db } from "./firebase";
 import { fetchSheetCsv } from "./utils/csvParser";
 import PrintView from "./components/PrintView";
 import YuLogo from "./components/YuLogo";
+import ComboBoxCell from "./components/ComboBoxCell";
 import { isSettingOutOfSpec } from "./utils/specCheck";
 
 const DEFAULT_ROW_COUNT = 10;
@@ -132,6 +133,65 @@ const parseIrNumber = (irStr) => {
   return match ? parseInt(match[1], 10) : 0;
 };
 
+// Lot-based daily Inspection Number helpers:
+// e.g. Lot No "18734L28J-1" -> prefix "18734L28-" -> "18734L28-01", "18734L28-02", ...
+const buildIrPrefixFromLot = (lotNo) => {
+  const clean = String(lotNo ?? "").trim().toUpperCase();
+  if (!clean) return "";
+  const stripped = clean.replace(/J-\d+$/i, "").replace(/-\d+$/, "");
+  return `${stripped}-`;
+};
+
+const formatLotIrNumber = (lotNo, seq) => {
+  const prefix = buildIrPrefixFromLot(lotNo);
+  if (!prefix) return "";
+  return `${prefix}${String(seq).padStart(2, "0")}`;
+};
+
+const parseLotIrSequence = (irStr, lotNo) => {
+  const prefix = buildIrPrefixFromLot(lotNo);
+  if (!prefix) return 0;
+  const clean = String(irStr ?? "").trim().toUpperCase();
+  if (!clean.startsWith(prefix)) return 0;
+  const suffix = clean.slice(prefix.length);
+  return /^\d+$/.test(suffix) ? parseInt(suffix, 10) : 0;
+};
+
+const isLotBasedIrId = (idStr) => /^[A-Z0-9]+-\d{2,}$/i.test(String(idStr ?? "").trim());
+
+const isAnyInspectionReportId = (idStr) =>
+  parseIrNumber(idStr) > 0 || isLotBasedIrId(idStr);
+
+// Strip ONLY "Inspection (BY Operator)" fields while keeping ALL header + Setting Approval data
+const clearOperatorInspectionFields = (formState) => ({
+  ...formState,
+  inspectionDates: Array(6).fill(""),
+  inspectionTimes: Array(6).fill(""),
+  qaInspSigns: Array(6).fill(""),
+  qaInspSign: "",
+  judgement: Array.from({ length: 12 }, (_, i) =>
+    i < 5 && Array.isArray(formState.judgement) ? formState.judgement[i] ?? "" : ""
+  ),
+  rows: (Array.isArray(formState.rows) ? formState.rows : []).map((row) =>
+    row.map((cell, cIdx) => (cIdx >= 11 && cIdx <= 17 ? "" : cell))
+  ),
+});
+
+const formatStaNumber = (num) => `STA-${String(num).padStart(2, "0")}`;
+
+const parseStaNumber = (staStr) => {
+  const match = String(staStr ?? "")
+    .trim()
+    .toUpperCase()
+    .match(/^STA[- ]?(\d+)$/);
+  return match ? parseInt(match[1], 10) : 0;
+};
+
+const normalizeStaNumber = (staStr) => {
+  const num = parseStaNumber(staStr);
+  return num > 0 ? formatStaNumber(num) : String(staStr ?? "").trim().toUpperCase();
+};
+
 const getTodayDateInput = () => {
   const now = new Date();
   const yyyy = now.getFullYear();
@@ -172,14 +232,27 @@ const parseExcelDateTime = (raw) => {
   return { date: "", dateTime: "" };
 };
 
+const getCurrentTimestamp = () => {
+  const now = new Date();
+  const dd = String(now.getDate()).padStart(2, "0");
+  const mm = String(now.getMonth() + 1).padStart(2, "0");
+  const yyyy = now.getFullYear();
+  const hh = String(now.getHours()).padStart(2, "0");
+  const min = String(now.getMinutes()).padStart(2, "0");
+  const ss = String(now.getSeconds()).padStart(2, "0");
+  return `${dd}-${mm}-${yyyy} ${hh}:${min}:${ss}`;
+};
+
 const createEmptySettingHistory = () =>
-  Array.from({ length: 5 }, () => ({ status: "", remarks: "" }));
+  Array.from({ length: 5 }, () => ({ status: "", remarks: "", timestamp: "" }));
 
 const SETTING_ORDINALS = ["1st", "2nd", "3rd", "4th", "5th"];
 
-const createInitialState = (irNo = "YQA-IR-01") => ({
+const createInitialState = (irNo = "") => ({
   inspectionReportNo: irNo,
+  settingApprovalNo: "",
   operationTitle: "1st OPERATION",
+  processType: "",
   reportDate: getTodayDateInput(),
   partName: "",
   partNumber: "",
@@ -203,23 +276,38 @@ const createInitialState = (irNo = "YQA-IR-01") => ({
   inspectionDates: Array(6).fill(""),
   inspectionTimes: Array(6).fill(""),
   rows: Array.from({ length: DEFAULT_ROW_COUNT }, createEmptyRow),
+  judgement: Array(12).fill(""),
+  judgementRemarks: "",
   operatorSign: "",
   qaInspSign: "",
+  qaSettingSign: "",
+  qaInspSigns: Array(6).fill(""),
   qtyGood: "",
   qtyRejected: "",
   totalProdLeft: "",
   totalProdRight: "",
   stoppageReasonText: "",
   stoppageCodes: [],
+  forumChangeCodes: [],
+  forumChangeRemarks: {},
   inspectedBy: "",
   approvedBy: "",
 });
+
+const QA_INSPECTOR_OPTIONS = ["NIKHIL", "SANDEEP", "MOHIT", "SURENDAR"];
 
 const STOPPAGE_OPTIONS = [
   { code: "1", label: "1. Tooling change", colSpan: 2 },
   { code: "2", label: "2. New setting", colSpan: 3 },
   { code: "3", label: "3. Loading wire on machine", colSpan: 5 },
   { code: "4", label: "4. Any other problem", colSpan: 5 },
+];
+
+const FORUM_CHANGE_OPTIONS = [
+  { code: "1", label: "1. Man", colSpan: 2 },
+  { code: "2", label: "2. Machine", colSpan: 3 },
+  { code: "3", label: "3. Material", colSpan: 5 },
+  { code: "4", label: "4. Method", colSpan: 5 },
 ];
 
 const cellBorder = "border border-slate-900 align-middle p-0 break-words";
@@ -229,7 +317,7 @@ const baseInput =
   "w-full h-full min-h-[26px] border-0 bg-transparent outline-none text-[11.5px] text-slate-950 px-1.5 py-0.5 transition-colors focus:bg-blue-50 focus:shadow-[inset_0_0_0_1.5px_#3b82f6] print:min-h-[20px] print:text-[10px] print:focus:bg-transparent print:focus:shadow-none";
 
 export default function App() {
-  const [form, setForm] = useState(() => createInitialState("YQA-IR-01"));
+  const [form, setForm] = useState(() => createInitialState(""));
   const [isLoadedReport, setIsLoadedReport] = useState(false);
   const [hasSelectedExistingLot, setHasSelectedExistingLot] = useState(false);
   const [loadedDocId, setLoadedDocId] = useState("");
@@ -241,6 +329,10 @@ export default function App() {
   const [savedIrList, setSavedIrList] = useState([]);
   const [savedPendingIds, setSavedPendingIds] = useState([]);
   const [savedLotIds, setSavedLotIds] = useState([]);
+  const [savedStaMap, setSavedStaMap] = useState({});
+  const [savedStaList, setSavedStaList] = useState([]);
+  const [savedReportsByLot, setSavedReportsByLot] = useState({});
+  const [qaInspectorOptions, setQaInspectorOptions] = useState(QA_INSPECTOR_OPTIONS);
   const [dbLoading, setDbLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState(null);
@@ -249,10 +341,12 @@ export default function App() {
   // Searchable dropdown states
   const [showLotDropdown, setShowLotDropdown] = useState(false);
   const [showIrDropdown, setShowIrDropdown] = useState(false);
+  const [showStaDropdown, setShowStaDropdown] = useState(false);
 
   const gridBodyRef = useRef(null);
   const lotBoxRef = useRef(null);
   const irBoxRef = useRef(null);
+  const staBoxRef = useRef(null);
   const rowsBackupRef = useRef(null);
 
   const showToast = (message, type = "info") => {
@@ -328,30 +422,115 @@ export default function App() {
       if (reportRes.status === "fulfilled") {
         const allDocIds = reportRes.value.docs.map((d) => d.id);
         irIds = allDocIds
-          .filter((id) => parseIrNumber(id) > 0)
-          .sort((a, b) => parseIrNumber(a) - parseIrNumber(b));
+          .filter((id) => isAnyInspectionReportId(id))
+          .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
         pendingIds = allDocIds.filter((id) => isPendingDocId(id));
         lotReportIds = allDocIds.filter(
-          (id) => parseIrNumber(id) === 0 && !isPendingDocId(id)
+          (id) => !isAnyInspectionReportId(id) && !isPendingDocId(id)
         );
         setSavedIrList(irIds);
         setSavedPendingIds(pendingIds);
         setSavedLotIds(lotReportIds);
+
+        // Merge default Q.A. inspector names with any saved custom names from Firestore reports
+        // and index STA numbers + Lot No -> saved report metadata
+        const inspectorSet = new Set(QA_INSPECTOR_OPTIONS);
+        const staDocMap = {};
+        const staEntryByNo = new Map();
+        const lotMetaMap = {};
+
+        for (const reportDoc of reportRes.value.docs) {
+          const data = reportDoc.data();
+          const docId = reportDoc.id;
+          const isConvertedPending =
+            isPendingDocId(docId) && String(data?.status ?? "").toUpperCase() === "CONVERTED";
+
+          const sSign = String(data?.qaSettingSign ?? "").trim().toUpperCase();
+          if (sSign) inspectorSet.add(sSign);
+          if (Array.isArray(data?.qaInspSigns)) {
+            for (const name of data.qaInspSigns) {
+              const clean = String(name ?? "").trim().toUpperCase();
+              if (clean) inspectorSet.add(clean);
+            }
+          }
+
+          // Skip converted pending docs so STA numbers never duplicate or shadow the finalized Lot doc
+          if (isConvertedPending) continue;
+
+          const rawSta = normalizeStaNumber(data?.settingApprovalNo ?? "");
+          if (parseStaNumber(rawSta) > 0) {
+            const existingSta = staEntryByNo.get(rawSta);
+            const currentPriority = isPendingDocId(docId)
+              ? 1
+              : isAnyInspectionReportId(docId)
+              ? 2
+              : 3; // Prefer finalized Lot doc over IR/pending
+            const existingPriority = existingSta
+              ? isPendingDocId(existingSta.docId)
+                ? 1
+                : isAnyInspectionReportId(existingSta.docId)
+                ? 2
+                : 3
+              : 0;
+
+            if (!existingSta || currentPriority >= existingPriority) {
+              staDocMap[rawSta] = docId;
+              staEntryByNo.set(rawSta, {
+                staNo: rawSta,
+                docId,
+                issueNo: String(data?.issueNo ?? ""),
+                rmiNo: String(data?.rmiNo ?? ""),
+                lotNumber: String(data?.lotNumber ?? ""),
+              });
+            }
+          }
+
+          const rawLot = String(
+            data?.lotNumber || (!isPendingDocId(docId) && !isAnyInspectionReportId(docId) ? docId : "")
+          )
+            .trim()
+            .toUpperCase();
+          if (rawLot) {
+            const existing = lotMetaMap[rawLot] || {
+              docId,
+              lotNumber: rawLot,
+              inspectionReportNo: "",
+              settingApprovalNo: "",
+              issueNo: "",
+              rmiNo: "",
+              partName: "",
+              partNumber: "",
+              machineInfo: "",
+            };
+            const irVal = isAnyInspectionReportId(docId)
+              ? docId
+              : String(data?.inspectionReportNo ?? "").trim().toUpperCase();
+            if (irVal) existing.inspectionReportNo = irVal;
+            if (parseStaNumber(rawSta) > 0) existing.settingApprovalNo = rawSta;
+            if (!existing.issueNo && data?.issueNo) existing.issueNo = String(data.issueNo);
+            if (!existing.rmiNo && data?.rmiNo) existing.rmiNo = String(data.rmiNo);
+            if (!existing.partName && data?.partName) existing.partName = String(data.partName);
+            if (!existing.partNumber && data?.partNumber) existing.partNumber = String(data.partNumber);
+            if (!existing.machineInfo && data?.machineInfo) existing.machineInfo = String(data.machineInfo);
+            // Prefer finalized lot/IR doc as primary docId for full record loading
+            if (parseIrNumber(docId) > 0 || (!isPendingDocId(docId) && isPendingDocId(existing.docId))) {
+              existing.docId = docId;
+            }
+            lotMetaMap[rawLot] = existing;
+          }
+        }
+
+        const staEntries = Array.from(staEntryByNo.values());
+
+        staEntries.sort((a, b) => parseStaNumber(a.staNo) - parseStaNumber(b.staNo));
+        setSavedStaMap(staDocMap);
+        setSavedStaList(staEntries);
+        setSavedReportsByLot(lotMetaMap);
+        setQaInspectorOptions(Array.from(inspectorSet));
       } else {
         console.error("INSPECTION REPORTS load failed:", reportRes.reason);
         errors.push(`REPORTS: ${reportRes.reason?.code || reportRes.reason?.message || "failed"}`);
       }
-
-      const counterNum =
-        counterRes.status === "fulfilled" && counterRes.value.exists()
-          ? Number(counterRes.value.data()?.lastNumber ?? 0)
-          : 0;
-      const maxSavedNum = irIds.reduce((max, id) => Math.max(max, parseIrNumber(id)), 0);
-      const nextIr = formatIrNumber(Math.max(maxSavedNum, counterNum) + 1);
-      setForm((prev) => ({
-        ...prev,
-        inspectionReportNo: prev.lotNumber ? prev.inspectionReportNo : nextIr,
-      }));
 
       if (errors.length > 0) {
         showToast(errors[0], "error");
@@ -379,16 +558,21 @@ export default function App() {
       if (irBoxRef.current && !irBoxRef.current.contains(e.target)) {
         setShowIrDropdown(false);
       }
+      if (staBoxRef.current && !staBoxRef.current.contains(e.target)) {
+        setShowStaDropdown(false);
+      }
     };
     const handleKeyDown = (e) => {
       if (e.key === "Escape") {
         setShowLotDropdown(false);
         setShowIrDropdown(false);
+        setShowStaDropdown(false);
         const active = document.activeElement;
         if (
           active &&
           ((lotBoxRef.current && lotBoxRef.current.contains(active)) ||
-            (irBoxRef.current && irBoxRef.current.contains(active)))
+            (irBoxRef.current && irBoxRef.current.contains(active)) ||
+            (staBoxRef.current && staBoxRef.current.contains(active)))
         ) {
           active.blur();
         }
@@ -403,28 +587,133 @@ export default function App() {
   }, []);
 
   // Filtered Lot No suggestions (searches LOT NO, YP NO, PART NAME, UNIQUEID, MACHINE NO)
+  const dimensionOptions = useMemo(() => {
+    const seen = new Set();
+    const list = [];
+    for (const p of partDetails) {
+      const val = getIssueField(p, ["DIMENSION", "Dimension"]);
+      if (!val) continue;
+      const key = val.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        list.push(val);
+      }
+    }
+    return list.sort((a, b) => a.localeCompare(b));
+  }, [partDetails]);
+
+  const instrumentOptions = useMemo(() => {
+    const seen = new Set();
+    const list = [];
+    for (const p of partDetails) {
+      const val = getIssueField(p, ["INSTRUMENT", "Instrument"]);
+      if (!val) continue;
+      const key = val.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        list.push(val);
+      }
+    }
+    return list.sort((a, b) => a.localeCompare(b));
+  }, [partDetails]);
+
+  const sampleFreqOptions = useMemo(() => {
+    const seen = new Set();
+    const list = [];
+    for (const p of partDetails) {
+      const val = getIssueField(p, [
+        "SAMPLE SIZE & FREQUENCY",
+        "SAMPLE SIZE AND FREQUENCY",
+        "Sample Size & Frequency",
+      ]);
+      if (!val) continue;
+      const key = val.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        list.push(val);
+      }
+    }
+    return list.sort((a, b) => a.localeCompare(b));
+  }, [partDetails]);
+
   const filteredLots = useMemo(() => {
     const q = form.lotNumber.trim().toLowerCase();
+    const seenLots = new Set();
+    const combined = [];
+
+    for (const item of issueDetails) {
+      const lotKey = String(item["LOT NO"] ?? "").trim().toUpperCase();
+      if (lotKey) seenLots.add(lotKey);
+      const savedMeta = lotKey ? savedReportsByLot[lotKey] : null;
+      combined.push({
+        ...item,
+        _savedIrNo: savedMeta?.inspectionReportNo || "",
+        _savedStaNo: savedMeta?.settingApprovalNo || "",
+        _savedDocId: savedMeta?.docId || "",
+      });
+    }
+
+    // Include saved finalized Lot reports that aren't in Google Sheet ISSUE DETAILS yet
+    for (const [lotKey, meta] of Object.entries(savedReportsByLot)) {
+      if (seenLots.has(lotKey)) continue;
+      combined.push({
+        id: `saved_${meta.docId}`,
+        "LOT NO": meta.lotNumber,
+        "YP NO": meta.partNumber,
+        "PART NAME": meta.partName,
+        "MACHINE NO": meta.machineInfo,
+        "ISSUE NO.": meta.issueNo,
+        _savedIrNo: meta.inspectionReportNo || "",
+        _savedStaNo: meta.settingApprovalNo || "",
+        _savedDocId: meta.docId || "",
+        _isSavedOnly: true,
+      });
+    }
+
     const list = q
-      ? issueDetails.filter((item) => {
+      ? combined.filter((item) => {
           const lot = String(item["LOT NO"] ?? "").toLowerCase();
           const yp = String(item["YP NO"] ?? "").toLowerCase();
           const part = String(item["PART NAME"] ?? "").toLowerCase();
           const uid = String(item["UNIQUEID"] ?? "").toLowerCase();
           const machine = String(item["MACHINE NO"] ?? "").toLowerCase();
           const issueNo = getIssueField(item, ["ISSUE NO.", "ISSUE NO"]).toLowerCase();
+          const irNo = String(item._savedIrNo ?? "").toLowerCase();
+          const staNo = String(item._savedStaNo ?? "").toLowerCase();
           return (
             lot.includes(q) ||
             yp.includes(q) ||
             part.includes(q) ||
             uid.includes(q) ||
             machine.includes(q) ||
-            issueNo.includes(q)
+            issueNo.includes(q) ||
+            irNo.includes(q) ||
+            staNo.includes(q)
           );
         })
-      : issueDetails;
+      : combined;
     return list.slice(0, 40);
-  }, [form.lotNumber, issueDetails]);
+  }, [form.lotNumber, issueDetails, savedReportsByLot]);
+
+  const filteredStas = useMemo(() => {
+    const q = String(form.settingApprovalNo ?? "").trim().toUpperCase();
+    if (!q) return savedStaList;
+    return savedStaList.filter(
+      (entry) =>
+        entry.staNo.toUpperCase().includes(q) ||
+        entry.issueNo.toUpperCase().includes(q) ||
+        entry.rmiNo.toUpperCase().includes(q) ||
+        entry.lotNumber.toUpperCase().includes(q)
+    );
+  }, [form.settingApprovalNo, savedStaList]);
+
+  const getNextStaNumber = useCallback(() => {
+    const maxSta = savedStaList.reduce(
+      (max, entry) => Math.max(max, parseStaNumber(entry.staNo)),
+      0
+    );
+    return formatStaNumber(maxSta + 1);
+  }, [savedStaList]);
 
   // Filtered saved IR numbers + finalized Lot reports (pending sheets are opened by ISSUE NO. + RMI NO + Enter)
   const allSavedReportIds = useMemo(
@@ -460,66 +749,14 @@ export default function App() {
     return count;
   }, [form.settingHistory]);
 
-  const missingFieldsForLot = useMemo(() => {
-    const missing = [];
-    const requiredFields = [
-      ["partName", "Part Name"],
-      ["partNumber", "Part Number"],
-      ["customerName", "Customer Name"],
-      ["machineInfo", "Machine Name & Number"],
-      ["toolDieNumber", "Tool & Die Number"],
-      ["operatorName", "Operator Name"],
-      ["operationName", "Operation"],
-      ["issueNo", "ISSUE NO."],
-      ["rmSize", "SIZE"],
-      ["grade", "GRADE"],
-      ["rmiNo", "RMI NO"],
-      ["issueWt", "ISSUE WT"],
-      ["chWt", "CH WT."],
-      ["reqQty", "REQ. QTY"],
-      ["productionQty", "Production Qty"],
-      ["balanceQty", "Balance Quantity"],
-      ["operatorSign", "Operator Sign."],
-      ["qaInspSign", "Q.A. Insp. Sign"],
-      ["totalProdLeft", "Total Production (as per lot)"],
-      ["totalProdRight", "Balance Production (as per lot)"],
-      ["qtyGood", "Qty of Good / OK Material"],
-      ["qtyRejected", "Qty of Rejected Material"],
-      ["inspectedBy", "Inspected By"],
-      ["approvedBy", "Approved By"],
-    ];
-
-    for (const [key, label] of requiredFields) {
-      if (!String(form[key] ?? "").trim()) {
-        missing.push(label);
-      }
-    }
-
-    const hasTableData = form.rows.some((row) =>
-      row.some((cell) => String(cell ?? "").trim() !== "")
-    );
-    if (!hasTableData) {
-      missing.push("Inspection table rows");
-    }
-
-    const settingHistory = Array.isArray(form.settingHistory)
+  const isSettingApprovalOk = useMemo(() => {
+    const history = Array.isArray(form.settingHistory)
       ? form.settingHistory
       : createEmptySettingHistory();
-    for (let i = 0; i < visibleSettingCount; i++) {
-      const entry = settingHistory[i] || { status: "", remarks: "" };
-      if (!entry.status) {
-        missing.push(`${SETTING_ORDINALS[i]} Setting status (OK / Not OK)`);
-        break;
-      }
-      if (entry.status === "Not OK" && !String(entry.remarks ?? "").trim()) {
-        missing.push(`${SETTING_ORDINALS[i]} Setting remarks`);
-      }
-    }
+    return history.some((entry) => entry?.status === "OK");
+  }, [form.settingHistory]);
 
-    return missing;
-  }, [form, visibleSettingCount]);
-
-  const isSheetCompleteForLot = missingFieldsForLot.length === 0;
+  const isSheetCompleteForLot = isSettingApprovalOk && Boolean(form.rmiNo.trim());
 
   const previewGeneratedLotNo = useMemo(() => {
     if (!isLotGenerationMode) return "";
@@ -725,6 +962,22 @@ export default function App() {
     });
   };
 
+  const updateJudgement = (index, value) => {
+    setForm((prev) => {
+      const current = Array.isArray(prev.judgement) ? prev.judgement : Array(12).fill("");
+      const next = Array.from({ length: 12 }, (_, i) => (i === index ? value : current[i] ?? ""));
+      return { ...prev, judgement: next };
+    });
+  };
+
+  const updateQaInspSign = (index, value) => {
+    setForm((prev) => {
+      const current = Array.isArray(prev.qaInspSigns) ? prev.qaInspSigns : Array(6).fill("");
+      const next = Array.from({ length: 6 }, (_, i) => (i === index ? value : current[i] ?? ""));
+      return { ...prev, qaInspSigns: next };
+    });
+  };
+
   const updateCell = (rowIndex, colIndex, value) => {
     setForm((prev) => {
       const nextRows = prev.rows.map((row, r) =>
@@ -744,25 +997,226 @@ export default function App() {
     });
   };
 
-  const updateSettingHistoryStatus = (index, status) => {
+  const toggleForumChangeCode = (code) => {
     setForm((prev) => {
-      const current = Array.isArray(prev.settingHistory)
-        ? prev.settingHistory
-        : createEmptySettingHistory();
-      const next = current.map((item, idx) => {
-        if (idx < index) return item;
-        if (idx === index) {
-          const nextStatus = item.status === status ? "" : status;
-          return {
-            status: nextStatus,
-            remarks: nextStatus === "Not OK" ? item.remarks : "",
-          };
-        }
-        // Reset downstream settings when an earlier setting is changed
-        return { status: "", remarks: "" };
-      });
-      return { ...prev, settingHistory: next };
+      const currentCodes = Array.isArray(prev.forumChangeCodes) ? prev.forumChangeCodes : [];
+      const exists = currentCodes.includes(code);
+      const forumChangeCodes = exists
+        ? currentCodes.filter((c) => c !== code)
+        : [...currentCodes, code];
+      return { ...prev, forumChangeCodes };
     });
+  };
+
+  const updateForumChangeRemark = (code, text) => {
+    setForm((prev) => ({
+      ...prev,
+      forumChangeRemarks: {
+        ...(prev.forumChangeRemarks && typeof prev.forumChangeRemarks === "object"
+          ? prev.forumChangeRemarks
+          : {}),
+        [code]: text,
+      },
+    }));
+  };
+
+  const generateAndSaveLotNumber = async (targetForm) => {
+    const rmiNo = String(targetForm.rmiNo ?? "").trim();
+    if (!rmiNo) {
+      showToast("Enter RMI NO to generate Lot Number", "warning");
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const normalizedQaSettingSign = String(targetForm.qaSettingSign ?? "")
+        .trim()
+        .toUpperCase();
+      const normalizedQaInspSigns = Array.from({ length: 6 }, (_, i) =>
+        String(
+          (Array.isArray(targetForm.qaInspSigns) ? targetForm.qaInspSigns[i] : "") ?? ""
+        )
+          .trim()
+          .toUpperCase()
+      );
+      const rowsObjects = targetForm.rows.map((row) => {
+        const obj = {};
+        row.forEach((cell, idx) => {
+          obj[`c${idx}`] = String(cell ?? "");
+        });
+        return obj;
+      });
+      const staNo =
+        parseStaNumber(targetForm.settingApprovalNo) > 0
+          ? normalizeStaNumber(targetForm.settingApprovalNo)
+          : getNextStaNumber();
+      const basePayload = {
+        ...targetForm,
+        settingApprovalNo: staNo,
+        qaSettingSign: normalizedQaSettingSign,
+        qaInspSigns: normalizedQaInspSigns,
+        rows: rowsObjects,
+        updatedAt: new Date().toISOString(),
+      };
+
+      const prefix = buildLotPrefix(rmiNo, targetForm.reportDate);
+      const existingLots = [
+        ...issueDetails.map((item) => item["LOT NO"]),
+        ...savedLotIds,
+      ];
+      const fallbackSeq = getMaxLotSequence(prefix, existingLots);
+
+      const generatedLotNo = await runTransaction(db, async (transaction) => {
+        let nextSeq = fallbackSeq + 1;
+        let candidateLot = `${prefix}${nextSeq}`;
+        let candidateRef = doc(db, REPORTS_COLLECTION, candidateLot);
+        let candidateSnap = await transaction.get(candidateRef);
+
+        while (candidateSnap.exists()) {
+          nextSeq += 1;
+          candidateLot = `${prefix}${nextSeq}`;
+          candidateRef = doc(db, REPORTS_COLLECTION, candidateLot);
+          candidateSnap = await transaction.get(candidateRef);
+        }
+
+        transaction.set(candidateRef, {
+          ...basePayload,
+          lotNumber: candidateLot,
+          inspectionReportNo: "",
+          reportType: "LOT_ISSUE",
+          status: "COMPLETED",
+          createdAt: new Date().toISOString(),
+          completedAt: new Date().toISOString(),
+        });
+
+        return candidateLot;
+      });
+
+      const pendingToMark = isPendingReport
+        ? loadedDocId
+        : buildPendingDocId(targetForm.issueNo, rmiNo);
+      if (pendingToMark && savedPendingIds.includes(pendingToMark)) {
+        try {
+          await setDoc(
+            doc(db, REPORTS_COLLECTION, pendingToMark),
+            {
+              status: "CONVERTED",
+              convertedToLot: generatedLotNo,
+              lotNumber: generatedLotNo,
+              settingApprovalNo: staNo,
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          );
+        } catch (err) {
+          console.warn("Could not mark pending doc as converted:", err);
+        }
+        setSavedPendingIds((prev) => prev.filter((id) => id !== pendingToMark));
+      }
+
+      setSavedLotIds((prev) => Array.from(new Set([...prev, generatedLotNo])));
+      setSavedStaMap((prev) => ({ ...prev, [staNo]: generatedLotNo }));
+      setSavedStaList((prev) => {
+        const filtered = prev.filter((e) => e.staNo !== staNo);
+        return [
+          ...filtered,
+          {
+            staNo,
+            docId: generatedLotNo,
+            issueNo: String(targetForm.issueNo ?? ""),
+            rmiNo,
+            lotNumber: generatedLotNo,
+          },
+        ].sort((a, b) => parseStaNumber(a.staNo) - parseStaNumber(b.staNo));
+      });
+      setSavedReportsByLot((prev) => ({
+        ...prev,
+        [generatedLotNo.toUpperCase()]: {
+          ...(prev[generatedLotNo.toUpperCase()] || {}),
+          docId: generatedLotNo,
+          lotNumber: generatedLotNo,
+          inspectionReportNo: "",
+          settingApprovalNo: staNo,
+          issueNo: String(targetForm.issueNo ?? ""),
+          rmiNo,
+          partName: String(targetForm.partName ?? ""),
+          partNumber: String(targetForm.partNumber ?? ""),
+          machineInfo: String(targetForm.machineInfo ?? ""),
+        },
+      }));
+      setForm((prev) => ({
+        ...prev,
+        settingHistory: targetForm.settingHistory,
+        settingApprovalNo: staNo,
+        lotNumber: generatedLotNo,
+        inspectionReportNo: "",
+      }));
+      setIsLoadedReport(true);
+      setLoadedDocId(generatedLotNo);
+      setHasSelectedExistingLot(false);
+      setGeneratedLotPopup(generatedLotNo);
+      setQaInspectorOptions((prev) => {
+        const set = new Set(prev);
+        if (normalizedQaSettingSign) set.add(normalizedQaSettingSign);
+        for (const n of normalizedQaInspSigns) {
+          if (n) set.add(n);
+        }
+        return Array.from(set);
+      });
+      showToast(
+        `Setting Approval OK (${staNo})! Lot No generated: ${generatedLotNo}`,
+        "success"
+      );
+    } catch (err) {
+      console.error("Lot generation failed:", err);
+      showToast(
+        `Lot No generation failed: ${err?.code || err?.message || "check Firestore rules"}`,
+        "error"
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const updateSettingHistoryStatus = (index, status) => {
+    const current = Array.isArray(form.settingHistory)
+      ? form.settingHistory
+      : createEmptySettingHistory();
+    const wasAlreadyOk = current[index]?.status === "OK";
+    const nextStatus = current[index]?.status === status ? "" : status;
+    const nextHistory = current.map((item, idx) => {
+      if (idx < index) return item;
+      if (idx === index) {
+        return {
+          status: nextStatus,
+          remarks: nextStatus === "Not OK" ? item.remarks : "",
+          timestamp: nextStatus ? getCurrentTimestamp() : "",
+        };
+      }
+      // Reset downstream settings when an earlier setting is changed
+      return { status: "", remarks: "", timestamp: "" };
+    });
+
+    const updatedForm = { ...form, settingHistory: nextHistory };
+    setForm(updatedForm);
+
+    if (
+      status === "OK" &&
+      nextStatus === "OK" &&
+      !wasAlreadyOk &&
+      !hasSelectedExistingLot &&
+      !isCompletedLotReport &&
+      !form.lotNumber.trim()
+    ) {
+      if (form.rmiNo.trim()) {
+        generateAndSaveLotNumber(updatedForm);
+      } else {
+        showToast(
+          "Setting OK marked! Enter RMI NO to generate Lot Number",
+          "warning"
+        );
+      }
+    }
   };
 
   const updateSettingHistoryRemarks = (index, remarks) => {
@@ -777,8 +1231,37 @@ export default function App() {
     });
   };
 
-  // Select a Lot No from Firestore ISSUE DETAILS and auto-fill header + PART DETAILS rows
-  const handleSelectLot = (issue) => {
+  // Select a Lot No from Firestore ISSUE DETAILS / saved reports.
+  // If a saved record exists for this Lot No, load the FULL record (including STA, YQA-IR, Setting Approval & Inspection).
+  const handleSelectLot = async (issue) => {
+    const lotNoRaw = String(issue["LOT NO"] ?? "").trim();
+    const lotKey = lotNoRaw.toUpperCase();
+    const savedMeta =
+      issue._savedDocId
+        ? {
+            docId: issue._savedDocId,
+            inspectionReportNo: issue._savedIrNo,
+            settingApprovalNo: issue._savedStaNo,
+          }
+        : lotKey
+        ? savedReportsByLot[lotKey]
+        : null;
+
+    if (savedMeta?.docId) {
+      setShowLotDropdown(false);
+      await handleLoadReport(savedMeta.docId, { clearOperatorInspection: true });
+      const tags = [savedMeta.settingApprovalNo, savedMeta.inspectionReportNo]
+        .filter(Boolean)
+        .join(" / ");
+      showToast(
+        tags
+          ? `Loaded Lot ${lotNoRaw} (${tags}) — ready for new daily Inspection`
+          : `Loaded Lot ${lotNoRaw} — ready for new daily Inspection`,
+        "success"
+      );
+      return;
+    }
+
     const ypNo = String(issue["YP NO"] ?? "").trim();
     const process1 = String(issue["PROCESS-1"] ?? "").trim();
     const ypNorm = normalizeKey(ypNo);
@@ -822,8 +1305,11 @@ export default function App() {
       : "";
 
     const parsedSetting = parseExcelDateTime(issue["SETTING DATE"]);
-    const maxIrNum = savedIrList.reduce((max, id) => Math.max(max, parseIrNumber(id)), 0);
-    const nextIrNo = formatIrNumber(maxIrNum + 1);
+    const maxLotIrSeq = savedIrList.reduce(
+      (max, id) => Math.max(max, parseLotIrSequence(id, lotNoRaw)),
+      0
+    );
+    const nextIrNo = formatLotIrNumber(lotNoRaw, maxLotIrSeq + 1);
 
     // Always open a fresh, clean sheet (specs + metadata only — NO filled operator readings).
     // Filled operator data is loaded ONLY when an Inspection Report No. is entered/loaded.
@@ -880,8 +1366,9 @@ export default function App() {
     }
   };
 
-  // Load a saved report by Inspection Report No. (e.g. YQA-IR-01)
-  const handleLoadReport = async (irIdRaw) => {
+  // Load a saved report by Inspection Report No. (e.g. 18734L28-01 or legacy YQA-IR-01)
+  // Pass { clearOperatorInspection: true } when loading via STA or Lot No. so daily Inspection (BY Operator) stays blank.
+  const handleLoadReport = async (irIdRaw, { clearOperatorInspection = false } = {}) => {
     const irId = String(irIdRaw ?? "").trim().toUpperCase();
     if (!irId) return;
 
@@ -905,29 +1392,135 @@ export default function App() {
           })
         : Array.from({ length: DEFAULT_ROW_COUNT }, createEmptyRow);
 
-      const restoredIr = parseIrNumber(irId) > 0 ? irId : String(data.inspectionReportNo ?? "");
+      const resolvedLotNo = String(data.lotNumber || (!isPendingDocId(irId) && !isAnyInspectionReportId(irId) ? irId : "")).trim();
+      const computeNextLotIr = (lotNo) => {
+        if (!lotNo) return "";
+        const maxSeq = savedIrList.reduce(
+          (max, id) => Math.max(max, parseLotIrSequence(id, lotNo)),
+          0
+        );
+        return formatLotIrNumber(lotNo, maxSeq + 1);
+      };
+
+      const restoredIr = clearOperatorInspection
+        ? computeNextLotIr(resolvedLotNo)
+        : isAnyInspectionReportId(irId)
+        ? irId
+        : String(data.inspectionReportNo ?? "");
       const restoredSettingHistory = Array.isArray(data.settingHistory) && data.settingHistory.length === 5
         ? data.settingHistory.map((item) => ({
             status: String(item?.status ?? ""),
             remarks: String(item?.remarks ?? ""),
+            timestamp: String(item?.timestamp ?? ""),
           }))
         : createEmptySettingHistory();
-      setForm({
+      // Backfill any missing Issue & Material Details fields from ISSUE DETAILS by LOT NO
+      // (for older saved reports created before those fields existed)
+      const lotKey = normalizeKey(resolvedLotNo);
+      const matchedIssue = lotKey
+        ? issueDetails.find((item) => normalizeKey(item["LOT NO"]) === lotKey)
+        : null;
+      const issueBackfill = matchedIssue
+        ? {
+            issueNo: data.issueNo || getIssueField(matchedIssue, ["ISSUE NO.", "ISSUE NO"]),
+            rmSize: data.rmSize || getIssueField(matchedIssue, ["SIZE", "RM SIZE", "WIRE SIZE"]),
+            grade: data.grade || getIssueField(matchedIssue, ["GRADE", "MATERIAL GRADE"]),
+            rmiNo: data.rmiNo || getIssueField(matchedIssue, ["RMI NO", "RMI NO.", "RM NO"]),
+            issueWt: data.issueWt || getIssueField(matchedIssue, ["ISSUE WT", "ISSUE WT.", "ISSUE WEIGHT"]),
+            chWt: data.chWt || getIssueField(matchedIssue, ["CH WT.", "CH WT", "CH WEIGHT"]),
+            reqQty:
+              data.reqQty ||
+              getIssueField(matchedIssue, ["REQ. QTY", "REQ QTY", "REQUIRED QTY", "REQ. QUANTITY"]),
+            productionQty:
+              data.productionQty ||
+              getIssueField(matchedIssue, [
+                "Production Qty",
+                "PRODUCTION QTY",
+                "PROD QTY",
+                "PROD. QTY",
+                "PRODUCTION QUANTITY",
+              ]),
+            balanceQty:
+              data.balanceQty ||
+              getIssueField(matchedIssue, [
+                "Balance Quantity",
+                "BALANCE QUANTITY",
+                "BALANCE QTY",
+                "BAL QTY",
+                "BAL. QTY",
+              ]),
+          }
+        : {};
+
+      const mergedForm = {
         ...createInitialState(restoredIr),
         ...data,
+        ...issueBackfill,
+        lotNumber: resolvedLotNo || data.lotNumber || "",
         inspectionReportNo: restoredIr,
         settingHistory: restoredSettingHistory,
         rows: restoredRows,
-      });
-      setIsLoadedReport(true);
-      setLoadedDocId(irId);
-      setHasSelectedExistingLot(parseIrNumber(irId) > 0);
+      };
+
+      if (clearOperatorInspection) {
+        setForm(clearOperatorInspectionFields(mergedForm));
+        // Ready to save as a brand-new daily Inspection report under Lot-based IR No
+        setIsLoadedReport(false);
+        setLoadedDocId("");
+        setHasSelectedExistingLot(Boolean(resolvedLotNo));
+      } else {
+        setForm(mergedForm);
+        setIsLoadedReport(true);
+        setLoadedDocId(irId);
+        setHasSelectedExistingLot(isAnyInspectionReportId(irId));
+      }
       setIsEditMode(false);
       setShowIrDropdown(false);
-      showToast(`Loaded saved report ${irId}`, "success");
+      if (!clearOperatorInspection) {
+        showToast(`Loaded full report ${irId} (including Inspection)`, "success");
+      }
     } catch (err) {
       console.error("Failed to load report:", err);
       showToast(`Error loading ${irId}`, "error");
+    }
+  };
+
+  // Load a saved Setting Approval record by STA number (e.g. STA-01 / STA 01)
+  // Loads all data EXCEPT Inspection (BY Operator), ready for new daily inspection entry.
+  const handleLoadBySta = async (staRaw) => {
+    const normalizedSta = normalizeStaNumber(staRaw);
+    if (!normalizedSta || parseStaNumber(normalizedSta) === 0) {
+      showToast("Enter a valid Setting Approval No. (e.g. STA-01)", "warning");
+      return;
+    }
+
+    const mappedDocId = savedStaMap[normalizedSta];
+    setShowStaDropdown(false);
+
+    if (mappedDocId) {
+      await handleLoadReport(mappedDocId, { clearOperatorInspection: true });
+      showToast(
+        `Loaded Setting Approval ${normalizedSta} (Inspection by Operator cleared for daily entry)`,
+        "success"
+      );
+      return;
+    }
+
+    // Fallback: try direct doc ID lookup just in case it was saved after initial load
+    try {
+      const snap = await getDoc(doc(db, REPORTS_COLLECTION, normalizedSta));
+      if (snap.exists()) {
+        await handleLoadReport(normalizedSta, { clearOperatorInspection: true });
+        showToast(
+          `Loaded Setting Approval ${normalizedSta} (Inspection by Operator cleared for daily entry)`,
+          "success"
+        );
+      } else {
+        showToast(`No saved record found for ${normalizedSta}`, "warning");
+      }
+    } catch (err) {
+      console.error("Failed to load STA record:", err);
+      showToast(`Error loading ${normalizedSta}`, "error");
     }
   };
 
@@ -970,6 +1563,7 @@ export default function App() {
           ? data.settingHistory.map((item) => ({
               status: String(item?.status ?? ""),
               remarks: String(item?.remarks ?? ""),
+              timestamp: String(item?.timestamp ?? ""),
             }))
           : createEmptySettingHistory();
 
@@ -1004,6 +1598,25 @@ export default function App() {
   const handleSaveReport = async () => {
     setSaving(true);
     try {
+      const normalizedQaSettingSign = String(form.qaSettingSign ?? "")
+        .trim()
+        .toUpperCase();
+      const normalizedQaInspSigns = Array.from({ length: 6 }, (_, i) =>
+        String((Array.isArray(form.qaInspSigns) ? form.qaInspSigns[i] : "") ?? "")
+          .trim()
+          .toUpperCase()
+      );
+      const registerSavedQaNames = () => {
+        setQaInspectorOptions((prev) => {
+          const set = new Set(prev);
+          if (normalizedQaSettingSign) set.add(normalizedQaSettingSign);
+          for (const n of normalizedQaInspSigns) {
+            if (n) set.add(n);
+          }
+          return Array.from(set);
+        });
+      };
+
       const rowsObjects = form.rows.map((row) => {
         const obj = {};
         row.forEach((cell, idx) => {
@@ -1014,6 +1627,8 @@ export default function App() {
 
       const basePayload = {
         ...form,
+        qaSettingSign: normalizedQaSettingSign,
+        qaInspSigns: normalizedQaInspSigns,
         rows: rowsObjects,
         updatedAt: new Date().toISOString(),
       };
@@ -1030,81 +1645,20 @@ export default function App() {
           inspectionReportNo:
             parseIrNumber(existingId) > 0 ? existingId : form.inspectionReportNo,
         });
+        registerSavedQaNames();
         showToast(`Updated ${existingId}!`, "success");
         return;
       }
 
       // Case 2: Manual / Multi-day 1st process entry (not linked to an existing sheet Lot No.)
       if (!hasSelectedExistingLot) {
-        // 2a: Whole sheet IS complete -> finalize & generate Lot No (NO Inspection Report No.)
+        // 2a: Setting Approval is OK (+ RMI NO filled) -> finalize & generate Lot No (NO Inspection Report No.)
         if (isSheetCompleteForLot) {
-          const prefix = buildLotPrefix(form.rmiNo, form.reportDate);
-          const existingLots = [
-            ...issueDetails.map((item) => item["LOT NO"]),
-            ...savedLotIds,
-          ];
-          const fallbackSeq = getMaxLotSequence(prefix, existingLots);
-          const lotCounterRef = doc(db, COUNTER_DOC_PATH[0], "lotNumbers");
-
-          const generatedLotNo = await runTransaction(db, async (transaction) => {
-            const counterSnap = await transaction.get(lotCounterRef);
-            const storedLast = counterSnap.exists()
-              ? Number(counterSnap.data()?.[prefix] ?? 0)
-              : 0;
-
-            let nextSeq = Math.max(storedLast, fallbackSeq) + 1;
-            let candidateLot = `${prefix}${nextSeq}`;
-            let candidateRef = doc(db, REPORTS_COLLECTION, candidateLot);
-            let candidateSnap = await transaction.get(candidateRef);
-
-            while (candidateSnap.exists()) {
-              nextSeq += 1;
-              candidateLot = `${prefix}${nextSeq}`;
-              candidateRef = doc(db, REPORTS_COLLECTION, candidateLot);
-              candidateSnap = await transaction.get(candidateRef);
-            }
-
-            transaction.set(lotCounterRef, { [prefix]: nextSeq }, { merge: true });
-            transaction.set(candidateRef, {
-              ...basePayload,
-              lotNumber: candidateLot,
-              inspectionReportNo: "",
-              reportType: "LOT_ISSUE",
-              status: "COMPLETED",
-              createdAt: new Date().toISOString(),
-              completedAt: new Date().toISOString(),
-            });
-
-            return candidateLot;
-          });
-
-          // Remove the temporary pending doc once finalized under its Lot No
-          const pendingToDelete = isPendingReport
-            ? loadedDocId
-            : buildPendingDocId(form.issueNo, form.rmiNo);
-          if (pendingToDelete && savedPendingIds.includes(pendingToDelete)) {
-            await deleteDoc(doc(db, REPORTS_COLLECTION, pendingToDelete));
-            setSavedPendingIds((prev) => prev.filter((id) => id !== pendingToDelete));
-          }
-
-          setSavedLotIds((prev) => Array.from(new Set([...prev, generatedLotNo])));
-          setForm((prev) => ({
-            ...prev,
-            lotNumber: generatedLotNo,
-            inspectionReportNo: "",
-          }));
-          setIsLoadedReport(true);
-          setLoadedDocId(generatedLotNo);
-          setHasSelectedExistingLot(false);
-          setGeneratedLotPopup(generatedLotNo);
-          showToast(
-            `Sheet complete! Saved & generated Lot No: ${generatedLotNo}`,
-            "success"
-          );
+          await generateAndSaveLotNumber(form);
           return;
         }
 
-        // 2b: Sheet is NOT complete yet -> save directly under ISSUE NO. + RMI NO (NO Draft ID!)
+        // 2b: Setting Approval is NOT OK yet -> save directly under ISSUE NO. + RMI NO (NO Draft ID!)
         const pendingId = buildPendingDocId(form.issueNo, form.rmiNo);
         if (!pendingId) {
           showToast(
@@ -1115,8 +1669,13 @@ export default function App() {
         }
 
         const isExistingPending = savedPendingIds.includes(pendingId) || loadedDocId === pendingId;
+        const staNo =
+          parseStaNumber(form.settingApprovalNo) > 0
+            ? normalizeStaNumber(form.settingApprovalNo)
+            : getNextStaNumber();
         await setDoc(doc(db, REPORTS_COLLECTION, pendingId), {
           ...basePayload,
+          settingApprovalNo: staNo,
           lotNumber: "",
           inspectionReportNo: "",
           reportType: "LOT_ISSUE",
@@ -1125,22 +1684,97 @@ export default function App() {
         });
 
         setSavedPendingIds((prev) => Array.from(new Set([...prev, pendingId])));
+        setSavedStaMap((prev) => ({ ...prev, [staNo]: pendingId }));
+        setSavedStaList((prev) => {
+          const filtered = prev.filter((e) => e.staNo !== staNo);
+          return [
+            ...filtered,
+            {
+              staNo,
+              docId: pendingId,
+              issueNo: form.issueNo.trim(),
+              rmiNo: form.rmiNo.trim(),
+              lotNumber: "",
+            },
+          ].sort((a, b) => parseStaNumber(a.staNo) - parseStaNumber(b.staNo));
+        });
         setForm((prev) => ({
           ...prev,
+          settingApprovalNo: staNo,
           lotNumber: "",
           inspectionReportNo: "",
         }));
         setIsLoadedReport(true);
         setLoadedDocId(pendingId);
         setHasSelectedExistingLot(false);
+        registerSavedQaNames();
         showToast(
-          `Progress saved for Issue ${form.issueNo.trim()} / RMI ${form.rmiNo.trim()} — ${missingFieldsForLot.length} field(s) left before Lot No.`,
+          `Progress saved (${staNo}) for Issue ${form.issueNo.trim()} / RMI ${form.rmiNo.trim()} — mark Setting Approval OK to generate Lot No.`,
           "info"
         );
         return;
       }
 
-      // Case 3: NORMAL IR REPORT MODE (existing Lot selected): atomically reserve next YQA-IR-XX
+      // Case 3: LOT-BASED DAILY INSPECTION REPORT MODE
+      // e.g. Lot "18734L28J-1" -> "18734L28-01", "18734L28-02", "18734L28-03", ...
+      const activeLotNo = String(form.lotNumber ?? "").trim().toUpperCase();
+      if (activeLotNo) {
+        const fallbackLotIrSeq = savedIrList.reduce(
+          (max, id) => Math.max(max, parseLotIrSequence(id, activeLotNo)),
+          0
+        );
+
+        const savedIrId = await runTransaction(db, async (transaction) => {
+          let nextSeq = fallbackLotIrSeq + 1;
+          let candidateId = formatLotIrNumber(activeLotNo, nextSeq);
+          let candidateRef = doc(db, REPORTS_COLLECTION, candidateId);
+          let candidateSnap = await transaction.get(candidateRef);
+
+          while (candidateSnap.exists()) {
+            nextSeq += 1;
+            candidateId = formatLotIrNumber(activeLotNo, nextSeq);
+            candidateRef = doc(db, REPORTS_COLLECTION, candidateId);
+            candidateSnap = await transaction.get(candidateRef);
+          }
+
+          transaction.set(candidateRef, {
+            ...basePayload,
+            inspectionReportNo: candidateId,
+            lotNumber: activeLotNo,
+            reportType: "DAILY_INSPECTION",
+            status: "COMPLETED",
+            createdAt: new Date().toISOString(),
+          });
+
+          return candidateId;
+        });
+
+        setSavedIrList((prev) =>
+          Array.from(new Set([...prev, savedIrId])).sort((a, b) =>
+            a.localeCompare(b, undefined, { numeric: true })
+          )
+        );
+        setSavedReportsByLot((prev) => ({
+          ...prev,
+          [activeLotNo]: {
+            ...(prev[activeLotNo] || {}),
+            docId: prev[activeLotNo]?.docId || activeLotNo,
+            lotNumber: activeLotNo,
+            inspectionReportNo: savedIrId,
+            settingApprovalNo:
+              form.settingApprovalNo || prev[activeLotNo]?.settingApprovalNo || "",
+          },
+        }));
+        setForm((prev) => ({ ...prev, inspectionReportNo: savedIrId }));
+        setIsLoadedReport(true);
+        setLoadedDocId(savedIrId);
+        setHasSelectedExistingLot(true);
+        registerSavedQaNames();
+        showToast(`Saved daily inspection as ${savedIrId}!`, "success");
+        return;
+      }
+
+      // Legacy fallback if no Lot No is set: atomic YQA-IR-XX
       const counterRef = doc(db, COUNTER_DOC_PATH[0], COUNTER_DOC_PATH[1]);
       const fallbackMax = savedIrList.reduce(
         (max, id) => Math.max(max, parseIrNumber(id)),
@@ -1177,12 +1811,13 @@ export default function App() {
 
       setSavedIrList((prev) => {
         const set = new Set([...prev, savedIrId]);
-        return Array.from(set).sort((a, b) => parseIrNumber(a) - parseIrNumber(b));
+        return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
       });
       setForm((prev) => ({ ...prev, inspectionReportNo: savedIrId }));
       setIsLoadedReport(true);
       setLoadedDocId(savedIrId);
       setHasSelectedExistingLot(true);
+      registerSavedQaNames();
       showToast(`Saved as ${savedIrId}!`, "success");
     } catch (err) {
       console.error("Save failed:", err);
@@ -1230,24 +1865,22 @@ export default function App() {
 
   const handleNewReport = () => {
     if (!window.confirm("Start a new blank inspection report?")) return;
-    const maxNum = savedIrList.reduce((max, id) => Math.max(max, parseIrNumber(id)), 0);
     rowsBackupRef.current = null;
     setIsLoadedReport(false);
     setLoadedDocId("");
     setHasSelectedExistingLot(false);
     setIsEditMode(false);
-    setForm(createInitialState(formatIrNumber(maxNum + 1)));
+    setForm(createInitialState(""));
   };
 
   const handleClearFormByLot = () => {
-    const maxNum = savedIrList.reduce((max, id) => Math.max(max, parseIrNumber(id)), 0);
     rowsBackupRef.current = null;
     setIsLoadedReport(false);
     setLoadedDocId("");
     setHasSelectedExistingLot(false);
     setIsEditMode(false);
     setShowLotDropdown(false);
-    setForm(createInitialState(formatIrNumber(maxNum + 1)));
+    setForm(createInitialState(""));
     showToast("Form cleared", "error");
   };
 
@@ -1325,7 +1958,7 @@ export default function App() {
               isSheetCompleteForLot ? (
                 <>
                   Lot: {previewGeneratedLotNo}
-                  <span className="ml-1 font-normal text-amber-300/80">(ready on save)</span>
+                  <span className="ml-1 font-normal text-amber-300/80">(Setting OK)</span>
                 </>
               ) : (
                 <>
@@ -1333,7 +1966,7 @@ export default function App() {
                     ? `Issue ${form.issueNo || "?"} / RMI ${form.rmiNo || "?"}`
                     : "In Progress"}
                   <span className="ml-1 font-normal text-amber-300/80">
-                    ({missingFieldsForLot.length} left for Lot No)
+                    (mark Setting OK for Lot No)
                   </span>
                 </>
               )
@@ -1346,6 +1979,17 @@ export default function App() {
               </>
             )}
           </span>
+          <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full border tracking-wide bg-amber-500/20 border-amber-400/40 text-amber-200">
+            {form.settingApprovalNo || getNextStaNumber()}
+            {!form.settingApprovalNo && (
+              <span className="ml-1 font-normal text-amber-300/80">(auto)</span>
+            )}
+          </span>
+          {form.lotNumber && form.inspectionReportNo && (
+            <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full border tracking-wide bg-indigo-500/20 border-indigo-400/40 text-indigo-200">
+              {form.inspectionReportNo}
+            </span>
+          )}
           {dbLoading && (
             <span className="text-[11px] text-slate-400">Loading...</span>
           )}
@@ -1556,8 +2200,28 @@ export default function App() {
               </tr>
 
               <tr className="h-[28px]">
-                <td colSpan={2} className={`${cellBorder} text-center text-[10.5px]`}>
-                  Initial supply
+                <td
+                  colSpan={2}
+                  className={`${cellBorder} text-center text-[10.5px] px-1 ${
+                    form.processType === "Initial supply"
+                      ? "bg-blue-50 font-bold text-blue-900"
+                      : ""
+                  }`}
+                >
+                  <label className="inline-flex items-center justify-center gap-1 cursor-pointer select-none w-full h-full">
+                    <input
+                      type="checkbox"
+                      className="w-3.5 h-3.5 accent-blue-600 cursor-pointer print:hidden"
+                      checked={form.processType === "Initial supply"}
+                      onChange={() =>
+                        updateField(
+                          "processType",
+                          form.processType === "Initial supply" ? "" : "Initial supply"
+                        )
+                      }
+                    />
+                    <span>Initial supply</span>
+                  </label>
                 </td>
                 <td colSpan={2} className={`${cellBorder} text-center text-[10.5px] font-medium`}>
                   2 Hr
@@ -1569,8 +2233,28 @@ export default function App() {
               </tr>
 
               <tr className="h-[30px]">
-                <td colSpan={2} className={`${cellBorder} text-center text-[10.5px]`}>
-                  Production
+                <td
+                  colSpan={2}
+                  className={`${cellBorder} text-center text-[10.5px] px-1 ${
+                    form.processType === "Production"
+                      ? "bg-blue-50 font-bold text-blue-900"
+                      : ""
+                  }`}
+                >
+                  <label className="inline-flex items-center justify-center gap-1 cursor-pointer select-none w-full h-full">
+                    <input
+                      type="checkbox"
+                      className="w-3.5 h-3.5 accent-blue-600 cursor-pointer print:hidden"
+                      checked={form.processType === "Production"}
+                      onChange={() =>
+                        updateField(
+                          "processType",
+                          form.processType === "Production" ? "" : "Production"
+                        )
+                      }
+                    />
+                    <span>Production</span>
+                  </label>
                 </td>
                 <td colSpan={2} className={`${cellBorder} text-center text-[9.5px] leading-[1.15] px-1`}>
                   As per operation std (F-PD-10)
@@ -1693,6 +2377,20 @@ export default function App() {
                                 </span>{" "}
                                 &bull; {item["PART NAME"]}
                               </div>
+                              {(item._savedStaNo || item._savedIrNo) && (
+                                <div className="flex items-center gap-1 mt-0.5">
+                                  {item._savedStaNo && (
+                                    <span className="text-[9px] font-bold px-1.5 py-[1px] rounded bg-amber-100 text-amber-900 border border-amber-300">
+                                      {item._savedStaNo}
+                                    </span>
+                                  )}
+                                  {item._savedIrNo && (
+                                    <span className="text-[9px] font-bold px-1.5 py-[1px] rounded bg-indigo-100 text-indigo-900 border border-indigo-300">
+                                      {item._savedIrNo}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
                             </button>
                           ))
                         )}
@@ -1780,7 +2478,7 @@ export default function App() {
                             handleLoadReport(form.inspectionReportNo);
                           }
                         }}
-                        placeholder={isLotGenerationMode ? "Skipped (Lot mode)" : "YQA-IR-01"}
+                        placeholder={isLotGenerationMode ? "Skipped (Lot mode)" : "18734L28-01"}
                         aria-label="Inspection Report Number"
                       />
                       <button
@@ -1903,8 +2601,94 @@ export default function App() {
                   <br />
                   FREQUENCY
                 </th>
-                <th colSpan={5} className={`${headerShaded} text-center font-bold text-[10.5px] leading-[1.15] px-1 py-1`}>
-                  Setting Approval (BY Q.A. Insp.)
+                <th colSpan={5} className={`${headerShaded} text-center font-bold text-[10.5px] leading-[1.15] px-1 py-1 relative overflow-visible`}>
+                  <div ref={staBoxRef} className="relative flex flex-col items-center gap-1">
+                    <span>Setting Approval (BY Q.A. Insp.)</span>
+                    <div className="flex items-center justify-center gap-1 print:hidden">
+                      <span className="text-[9px] font-bold text-amber-900 whitespace-nowrap">
+                        STA:
+                      </span>
+                      <div className="relative flex items-center">
+                        <input
+                          type="text"
+                          className={`w-[104px] text-[9.5px] font-extrabold text-center uppercase border border-amber-400 rounded bg-white px-1.5 py-[1.5px] text-amber-900 outline-none focus:border-amber-600 focus:ring-1 focus:ring-amber-300 ${
+                            form.settingApprovalNo ? "pr-4" : ""
+                          }`}
+                          placeholder="Search STA-01"
+                          value={form.settingApprovalNo || ""}
+                          onFocus={() => setShowStaDropdown(true)}
+                          onChange={(e) => {
+                            updateField("settingApprovalNo", e.target.value.toUpperCase());
+                            setShowStaDropdown(true);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              handleLoadBySta(form.settingApprovalNo);
+                            }
+                          }}
+                          aria-label="Setting Approval Number"
+                          autoComplete="off"
+                        />
+                        {form.settingApprovalNo && (
+                          <button
+                            type="button"
+                            onClick={() => updateField("settingApprovalNo", "")}
+                            title="Clear STA No."
+                            aria-label="Clear STA Number"
+                            className="absolute right-0.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 inline-flex items-center justify-center rounded-full bg-slate-200 hover:bg-rose-600 text-slate-700 hover:text-white text-[9px] font-bold leading-none cursor-pointer"
+                          >
+                            &times;
+                          </button>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleLoadBySta(form.settingApprovalNo)}
+                        title="Load saved Setting Approval by STA No."
+                        className="text-[9px] font-bold px-1.5 py-[2px] rounded bg-amber-600 hover:bg-amber-500 text-white cursor-pointer shrink-0"
+                      >
+                        Load
+                      </button>
+                    </div>
+                    {showStaDropdown && (
+                      <div className="absolute left-1/2 -translate-x-1/2 top-full mt-0.5 w-[230px] max-h-48 overflow-y-auto bg-white border border-slate-300 rounded-md shadow-xl z-40 text-left font-normal print:hidden">
+                        <div className="sticky top-0 bg-slate-100 px-2.5 py-1 text-[9.5px] font-bold text-slate-600 border-b border-slate-200">
+                          Saved STA Numbers ({filteredStas.length})
+                        </div>
+                        {filteredStas.length === 0 ? (
+                          <div className="px-2.5 py-2 text-[10px] text-slate-500">
+                            {dbLoading
+                              ? "Loading from Firestore..."
+                              : "No saved STA match (will assign on save)"}
+                          </div>
+                        ) : (
+                          filteredStas.map((entry) => (
+                            <button
+                              key={`${entry.staNo}-${entry.docId}`}
+                              type="button"
+                              onClick={() => handleLoadBySta(entry.staNo)}
+                              className="w-full text-left px-2.5 py-1.5 hover:bg-amber-50 border-b border-slate-100 last:border-b-0 cursor-pointer"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10.5px] font-extrabold text-amber-900">
+                                  {entry.staNo}
+                                </span>
+                                {entry.lotNumber && (
+                                  <span className="text-[9px] font-semibold text-blue-700">
+                                    {entry.lotNumber}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[9.5px] text-slate-600 truncate">
+                                Issue: {entry.issueNo || "—"} &bull; RMI: {entry.rmiNo || "—"}
+                              </div>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </th>
                 <th colSpan={7} className={`${headerShaded} text-center font-bold text-[10.5px] leading-[1.15] px-1 py-1`}>
                   Inspection (BY Operator)
@@ -2030,8 +2814,7 @@ export default function App() {
                   {row.map((cell, colIndex) => {
                     const isCentered =
                       colIndex === 0 || (colIndex >= 6 && colIndex <= 17);
-                    const isWrapTextCol =
-                      (colIndex >= 1 && colIndex <= 5) || colIndex === 19;
+                    const isWrapTextCol = colIndex === 19;
                     const outOfSpec = isSettingOutOfSpec(row, colIndex);
                     const outOfSpecClass = outOfSpec
                       ? "bg-orange-200 text-orange-950 font-bold"
@@ -2089,6 +2872,33 @@ export default function App() {
                           >
                             {cell}
                           </div>
+                        ) : colIndex === 1 || colIndex === 4 || colIndex === 5 ? (
+                          <ComboBoxCell
+                            value={cell}
+                            options={
+                              colIndex === 1
+                                ? dimensionOptions
+                                : colIndex === 4
+                                ? instrumentOptions
+                                : sampleFreqOptions
+                            }
+                            onChange={(val) => updateCell(rowIndex, colIndex, val)}
+                            onKeyDown={(e) => handleGridKeyDown(e, rowIndex, colIndex)}
+                            placeholder={
+                              colIndex === 1
+                                ? "Dimension..."
+                                : colIndex === 4
+                                ? "Instrument..."
+                                : "Sample & Freq..."
+                            }
+                            ariaLabel={`Row ${rowIndex + 1} ${
+                              colIndex === 1
+                                ? "Dimension"
+                                : colIndex === 4
+                                ? "Instrument"
+                                : "Sample Size & Frequency"
+                            }`}
+                          />
                         ) : isWrapTextCol ? (
                           <textarea
                             rows={cell && String(cell).length > 18 ? 2 : 1}
@@ -2105,7 +2915,12 @@ export default function App() {
                         ) : (
                           <input
                             type="text"
-                            className={`${baseInput} h-full min-h-[30px] print:min-h-[20px] ${
+                            inputMode={colIndex === 2 || colIndex === 3 ? "decimal" : undefined}
+                            className={`${baseInput} ${
+                              colIndex === 2 || colIndex === 3
+                                ? "h-[30px] tabular-nums"
+                                : "h-full min-h-[30px]"
+                            } print:min-h-[20px] ${
                               isCentered ? "text-center" : ""
                             } ${colIndex === 0 ? "font-semibold" : ""} ${outOfSpecClass}`}
                             value={cell}
@@ -2123,30 +2938,95 @@ export default function App() {
 
             {/* FOOTER */}
             <tfoot>
+              {/* JUDGEMENT ROW (Setting Approval + Inspection remarks) */}
               <tr className="h-[30px] print:h-[23px]">
                 <td colSpan={6} className={`${lightShaded} font-bold text-left px-2 py-1`}>
-                  Operator Sign. :-
+                  Judgement :-
                 </td>
-                <td colSpan={14} className={cellBorder}>
+                {Array.from({ length: 12 }, (_, idx) => {
+                  const val = Array.isArray(form.judgement) ? form.judgement[idx] ?? "" : "";
+                  const norm = val.trim().toLowerCase();
+                  const colorClass =
+                    norm === "ok"
+                      ? "bg-emerald-50 text-emerald-800 font-bold"
+                      : norm === "not ok"
+                      ? "bg-rose-50 text-rose-700 font-bold"
+                      : norm === "missing"
+                      ? "bg-amber-50 text-amber-800 font-bold"
+                      : "text-slate-950 font-semibold";
+                  const label =
+                    idx < 5
+                      ? `Setting ${idx + 1} judgement`
+                      : idx < 11
+                      ? `Inspection ${idx - 4} judgement`
+                      : "Last Pcs judgement";
+                  return (
+                    <td key={idx} className={cellBorder}>
+                      <input
+                        type="text"
+                        className={`${baseInput} text-center px-0.5 text-[10px] ${colorClass}`}
+                        placeholder="—"
+                        value={val}
+                        onChange={(e) => updateJudgement(idx, e.target.value)}
+                        aria-label={label}
+                      />
+                    </td>
+                  );
+                })}
+                <td colSpan={2} className={cellBorder}>
                   <input
                     type="text"
-                    className={`${baseInput} px-2`}
-                    value={form.operatorSign}
-                    onChange={(e) => updateField("operatorSign", e.target.value)}
+                    className={`${baseInput} px-1.5 text-[10px]`}
+                    placeholder="OK / Not OK / Missing"
+                    value={form.judgementRemarks || ""}
+                    onChange={(e) => updateField("judgementRemarks", e.target.value)}
+                    aria-label="Judgement remarks"
                   />
                 </td>
               </tr>
 
               <tr className="h-[30px] print:h-[23px]">
-                <td colSpan={6} className={`${lightShaded} font-bold text-left px-2 py-1`}>
+                <td colSpan={6} className={`${lightShaded} font-bold text-left px-2 py-1 whitespace-nowrap`}>
                   Q.A. Insp. Sign :-
                 </td>
-                <td colSpan={14} className={cellBorder}>
+                <td colSpan={5} className={cellBorder}>
+                  <ComboBoxCell
+                    value={form.qaSettingSign || ""}
+                    options={qaInspectorOptions}
+                    onChange={(val) => updateField("qaSettingSign", val.toUpperCase())}
+                    placeholder="Select / type..."
+                    ariaLabel="Q.A. Insp. Sign for Setting Approval"
+                    uppercase
+                    centered
+                  />
+                </td>
+                {Array.from({ length: 6 }, (_, idx) => {
+                  const val = Array.isArray(form.qaInspSigns)
+                    ? form.qaInspSigns[idx] ?? ""
+                    : "";
+                  return (
+                    <td key={idx} className={cellBorder}>
+                      <ComboBoxCell
+                        value={val}
+                        options={qaInspectorOptions}
+                        onChange={(nextVal) => updateQaInspSign(idx, nextVal.toUpperCase())}
+                        placeholder="—"
+                        ariaLabel={`Q.A. Insp. Sign for Inspection Time ${idx + 1}`}
+                        uppercase
+                        centered
+                        compact
+                      />
+                    </td>
+                  );
+                })}
+                <td colSpan={3} className={cellBorder}>
                   <input
                     type="text"
-                    className={`${baseInput} px-2`}
-                    value={form.qaInspSign}
+                    className={`${baseInput} px-1.5 text-[10px]`}
+                    placeholder="Last Pcs / Sign"
+                    value={form.qaInspSign || ""}
                     onChange={(e) => updateField("qaInspSign", e.target.value)}
+                    aria-label="Last Pcs Q.A. Insp. Sign"
                   />
                 </td>
               </tr>
@@ -2253,6 +3133,66 @@ export default function App() {
                 })}
               </tr>
 
+              {/* 4M CHANGE MANAGEMENT */}
+              <tr className="h-[30px] text-[10.5px] print:h-[23px]">
+                <td colSpan={5} className={`${lightShaded} font-bold text-left px-2 py-1`}>
+                  4M:
+                </td>
+                {FORUM_CHANGE_OPTIONS.map((opt) => {
+                  const selectedCodes = Array.isArray(form.forumChangeCodes)
+                    ? form.forumChangeCodes
+                    : [];
+                  const checked = selectedCodes.includes(opt.code);
+                  return (
+                    <td
+                      key={opt.code}
+                      colSpan={opt.colSpan}
+                      className={`${lightShaded} font-bold text-left px-2 py-1 ${
+                        checked ? "bg-blue-50 text-blue-900" : ""
+                      }`}
+                    >
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          className="w-3.5 h-3.5 accent-blue-600 cursor-pointer print:hidden"
+                          checked={checked}
+                          onChange={() => toggleForumChangeCode(opt.code)}
+                        />
+                        <span className={checked ? "underline" : ""}>{opt.label}</span>
+                      </label>
+                    </td>
+                  );
+                })}
+              </tr>
+
+              {Array.isArray(form.forumChangeCodes) && form.forumChangeCodes.length > 0 && (
+                <tr>
+                  <td colSpan={20} className={`${cellBorder} bg-blue-50/30`}>
+                    <div className="flex flex-col gap-1.5 px-2 py-1.5">
+                      {FORUM_CHANGE_OPTIONS.filter((opt) =>
+                        form.forumChangeCodes.includes(opt.code)
+                      ).map((opt) => (
+                        <div key={opt.code} className="flex items-center gap-2">
+                          <span className="text-[10.5px] font-bold text-blue-950 whitespace-nowrap min-w-[130px]">
+                            {opt.label} Remarks:
+                          </span>
+                          <input
+                            type="text"
+                            className="flex-1 min-w-0 text-[10.5px] border border-blue-300 rounded bg-white px-2 py-1 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-300"
+                            placeholder={`Enter remarks for ${opt.label}`}
+                            value={form.forumChangeRemarks?.[opt.code] || ""}
+                            onChange={(e) =>
+                              updateForumChangeRemark(opt.code, e.target.value)
+                            }
+                            aria-label={`${opt.label} remarks`}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </td>
+                </tr>
+              )}
+
               {/* SETTING HISTORY (1st to 5th progressive OK / Not OK) */}
               <tr>
                 <td colSpan={20} className={`${cellBorder} bg-white`}>
@@ -2270,6 +3210,7 @@ export default function App() {
                         const entry = (form.settingHistory && form.settingHistory[idx]) || {
                           status: "",
                           remarks: "",
+                          timestamp: "",
                         };
                         const isOk = entry.status === "OK";
                         const isNotOk = entry.status === "Not OK";
@@ -2309,6 +3250,11 @@ export default function App() {
                                 </label>
                               </div>
                             </div>
+                            {entry.timestamp && (
+                              <div className="text-[9.5px] font-medium text-slate-600 tabular-nums">
+                                {entry.timestamp}
+                              </div>
+                            )}
                             {isNotOk && (
                               <input
                                 type="text"
