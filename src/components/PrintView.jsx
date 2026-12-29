@@ -5,11 +5,11 @@ const ROWS_PER_PAGE = 11;
 
 const COL_WIDTHS = [
   "w-[2.6%]", // A: Sr. No.
-  "w-[8.4%]", // B: Dimension
+  "w-[10.6%]", // B: Dimension
   "w-[6.2%]", // C: SIZE (MIN)
   "w-[6.2%]", // D: SIZE (MAX)
-  "w-[8.2%]", // E: INSTRUMENT
-  "w-[7.2%]", // F: SAMPLE SIZE & FREQUENCY
+  "w-[9.8%]", // E: INSTRUMENT
+  "w-[8.2%]", // F: SAMPLE SIZE & FREQUENCY
   "w-[3.2%]", // G: Setting 1
   "w-[3.2%]", // H: Setting 2
   "w-[3.2%]", // I: Setting 3
@@ -22,22 +22,21 @@ const COL_WIDTHS = [
   "w-[4.4%]", // P: Insp Time 5
   "w-[4.4%]", // Q: Insp Time 6
   "w-[5.6%]", // R: Last Pcs Insp. By Q.A. Insp.
-  "w-[6.4%]", // S: Correct / Incorrect
-  "w-[6.8%]", // T: REMARKS
+  "w-[8.4%]", // T: REMARKS
 ];
 
 const STOPPAGE_OPTIONS = [
   { code: "1", label: "1. Tooling change", colSpan: 2 },
   { code: "2", label: "2. New setting", colSpan: 3 },
   { code: "3", label: "3. Loading wire on machine", colSpan: 5 },
-  { code: "4", label: "4. Any other problem", colSpan: 5 },
+  { code: "4", label: "4. Any other problem", colSpan: 4 },
 ];
 
 const FORUM_CHANGE_OPTIONS = [
   { code: "1", label: "1. Man", colSpan: 2 },
   { code: "2", label: "2. Machine", colSpan: 3 },
   { code: "3", label: "3. Material", colSpan: 5 },
-  { code: "4", label: "4. Method", colSpan: 5 },
+  { code: "4", label: "4. Method", colSpan: 4 },
 ];
 
 const formatDatePrint = (val) => {
@@ -88,7 +87,7 @@ export default function PrintView({ form }) {
                 <td colSpan={2} rowSpan={3} className={`${cell} text-center p-0.5`}>
                   <YuLogo className="w-[58px] h-[56px] block mx-auto" />
                 </td>
-                <td colSpan={11} rowSpan={3} className={`${cell} text-center px-2 py-1`}>
+                <td colSpan={10} rowSpan={3} className={`${cell} text-center px-2 py-1`}>
                   <div className="font-['Trebuchet_MS',Arial,Helvetica,sans-serif] text-[18px] font-extrabold tracking-[0.4px] whitespace-nowrap">
                     INPROCESS INSPECTION REPORT ({form.operationTitle || "1st OPERATION"})
                   </div>
@@ -154,10 +153,10 @@ export default function PrintView({ form }) {
                   <span>{form.partName}</span>
                 </td>
                 <td colSpan={5} className={`${cell} px-1.5 py-0.5`}>
-                  <span className="font-bold">Part Number: </span>
+                  <span className="font-bold">YP Number: </span>
                   <span className="font-bold">{form.partNumber}</span>
                 </td>
-                <td colSpan={7} className={`${cell} px-1.5 py-0.5`}>
+                <td colSpan={6} className={`${cell} px-1.5 py-0.5`}>
                   <span className="font-bold">Customer Name: </span>
                   <span>{form.customerName}</span>
                 </td>
@@ -177,7 +176,7 @@ export default function PrintView({ form }) {
                   <span className="font-bold">Tool &amp; Die Number: </span>
                   <span>{form.toolDieNumber}</span>
                 </td>
-                <td colSpan={4} className={`${cell} px-1.5 py-0.5`}>
+                <td colSpan={3} className={`${cell} px-1.5 py-0.5`}>
                   <span className="font-bold">Operator Name: </span>
                   <span className="font-bold">{form.operatorName}</span>
                 </td>
@@ -195,7 +194,7 @@ export default function PrintView({ form }) {
 
               {/* ROW 5B: ISSUE & MATERIAL DETAILS STRIP */}
               <tr>
-                <td colSpan={20} className="border border-black p-0">
+                <td colSpan={19} className="border border-black p-0">
                   <div className="grid grid-cols-[1.15fr_0.9fr_1.05fr_1.15fr_0.9fr_0.9fr_0.95fr_1.05fr_1.05fr] w-full divide-x divide-black">
                     {[
                       { label: "ISSUE NO.", value: form.issueNo },
@@ -254,15 +253,6 @@ export default function PrintView({ form }) {
                 <th colSpan={7} className={`${shaded} text-center font-bold text-[9.5px]`}>
                   Inspection (BY Operator)
                 </th>
-                <th rowSpan={3} className={`${shaded} text-center font-bold text-[8.5px] leading-[1.1]`}>
-                  Correct /
-                  <br />
-                  Incorrect
-                  <br />
-                  Dimension
-                  <br />
-                  (OK / Not OK)
-                </th>
                 <th rowSpan={3} className={`${shaded} text-center font-bold text-[9.5px]`}>
                   REMARKS
                 </th>
@@ -277,8 +267,13 @@ export default function PrintView({ form }) {
                     </span>
                   </div>
                 </th>
-                <th colSpan={6} className={`${shaded} text-center font-bold text-[9.5px]`}>
-                  Inspection Time
+                <th colSpan={6} className={`${shaded} text-center font-bold text-[9.5px] px-1`}>
+                  <div className="flex items-center justify-center gap-2">
+                    <span>Inspection Time</span>
+                    <span className="text-[8px] font-semibold">
+                      ({formatDatePrint(form.reportDate || new Date().toISOString().slice(0, 10))})
+                    </span>
+                  </div>
                 </th>
                 <th rowSpan={2} className={`${shaded} text-center font-bold text-[8.5px] leading-[1.1]`}>
                   Last Pcs
@@ -311,9 +306,6 @@ export default function PrintView({ form }) {
                       {idx + 1}
                     </div>
                     <div className="flex flex-col items-center leading-[1.1] text-[7.5px] font-semibold">
-                      {form.inspectionDates[idx] && (
-                        <span>{formatDatePrint(form.inspectionDates[idx])}</span>
-                      )}
                       {form.inspectionTimes[idx] && (
                         <span>{form.inspectionTimes[idx]}</span>
                       )}
@@ -326,7 +318,8 @@ export default function PrintView({ form }) {
               {pageRows.map((row, rIdx) => (
                 <tr key={rIdx}>
                   {row.map((val, cIdx) => {
-                    const isCentered = cIdx === 0 || (cIdx >= 6 && cIdx <= 18);
+                    if (cIdx === 18) return null;
+                    const isCentered = cIdx === 0 || (cIdx >= 6 && cIdx <= 17);
                     const outOfSpec = isSettingOutOfSpec(row, cIdx);
                     return (
                       <td
@@ -377,7 +370,7 @@ export default function PrintView({ form }) {
                     </td>
                   );
                 })}
-                <td colSpan={2} className={`${cell} px-1 text-[8.5px]`}>
+                <td colSpan={1} className={`${cell} px-1 text-[8.5px]`}>
                   {form.judgementRemarks || ""}
                 </td>
               </tr>
@@ -397,7 +390,7 @@ export default function PrintView({ form }) {
                     {Array.isArray(form.qaInspSigns) ? form.qaInspSigns[idx] ?? "" : ""}
                   </td>
                 ))}
-                <td colSpan={3} className={`${cell} px-1 text-[8.5px]`}>
+                <td colSpan={2} className={`${cell} px-1 text-[8.5px]`}>
                   {form.qaInspSign || ""}
                 </td>
               </tr>
@@ -421,7 +414,7 @@ export default function PrintView({ form }) {
                 <td colSpan={2} className={`${cell} text-center font-semibold`}>
                   {form.qtyGood}
                 </td>
-                <td colSpan={9} className={`${light} text-left font-bold px-1.5`}>
+                <td colSpan={8} className={`${light} text-left font-bold px-1.5`}>
                   Reasons for Machine Stoppage
                 </td>
               </tr>
@@ -441,7 +434,7 @@ export default function PrintView({ form }) {
                 <td colSpan={2} className={`${cell} text-center font-semibold`}>
                   {form.qtyRejected}
                 </td>
-                <td colSpan={9} className={`${cell} px-1.5`}>
+                <td colSpan={8} className={`${cell} px-1.5`}>
                   {form.stoppageReasonText}
                 </td>
               </tr>
@@ -492,7 +485,7 @@ export default function PrintView({ form }) {
 
               {Array.isArray(form.forumChangeCodes) && form.forumChangeCodes.length > 0 && (
                 <tr className="text-[8.5px]">
-                  <td colSpan={20} className={`${cell} px-1.5 py-0.5`}>
+                  <td colSpan={19} className={`${cell} px-1.5 py-0.5`}>
                     <div className="flex flex-wrap gap-x-4 gap-y-0.5">
                       {FORUM_CHANGE_OPTIONS.filter((opt) =>
                         form.forumChangeCodes.includes(opt.code)
@@ -509,7 +502,7 @@ export default function PrintView({ form }) {
 
               {/* SETTING HISTORY */}
               <tr className="text-[8.5px]">
-                <td colSpan={20} className={`${cell} p-0`}>
+                <td colSpan={19} className={`${cell} p-0`}>
                   <div className="flex flex-wrap items-center gap-x-4 gap-y-0.5 px-1.5 py-0.5">
                     <span className="font-bold">Setting History:</span>
                     {(Array.isArray(form.settingHistory) ? form.settingHistory : [])
@@ -536,16 +529,6 @@ export default function PrintView({ form }) {
                 </td>
               </tr>
 
-              <tr className="h-[23px]">
-                <td colSpan={9} className={`${cell} px-1.5`}>
-                  <span className="font-bold">Inspected By: </span>
-                  <span>{form.inspectedBy}</span>
-                </td>
-                <td colSpan={11} className={`${cell} px-1.5`}>
-                  <span className="font-bold">Approved By : </span>
-                  <span>{form.approvedBy}</span>
-                </td>
-              </tr>
             </tbody>
           </table>
 

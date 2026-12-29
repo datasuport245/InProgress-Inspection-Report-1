@@ -14,14 +14,14 @@ const COUNTER_DOC_PATH = ["_counters", "inspectionReports"];
 const PART_DETAILS_CSV_URL = import.meta.env.VITE_PART_DETAILS_CSV_URL || "";
 const ISSUE_DETAILS_CSV_URL = import.meta.env.VITE_ISSUE_DETAILS_CSV_URL || "";
 
-// 20 columns summing to exactly 100.0%
+// 19 displayed columns summing to exactly 100.0% (col index 18 "Correct/Incorrect" hidden)
 const COL_WIDTHS = [
   "w-[2.6%]", // A: Sr. No.
-  "w-[8.4%]", // B: Dimension
+  "w-[10.6%]", // B: Dimension
   "w-[6.2%]", // C: SIZE (MIN)
   "w-[6.2%]", // D: SIZE (MAX)
-  "w-[8.2%]", // E: INSTRUMENT
-  "w-[7.2%]", // F: SAMPLE SIZE & FREQUENCY
+  "w-[9.8%]", // E: INSTRUMENT
+  "w-[8.2%]", // F: SAMPLE SIZE & FREQUENCY
   "w-[3.2%]", // G: Setting 1
   "w-[3.2%]", // H: Setting 2
   "w-[3.2%]", // I: Setting 3
@@ -34,15 +34,14 @@ const COL_WIDTHS = [
   "w-[4.4%]", // P: Insp Time 5
   "w-[4.4%]", // Q: Insp Time 6
   "w-[5.6%]", // R: Last Pcs Insp. By Q.A. Insp.
-  "w-[6.4%]", // S: Correct / Incorrect
-  "w-[6.8%]", // T: REMARKS
+  "w-[8.4%]", // T: REMARKS
 ];
 
 const createEmptyRow = () => Array(TOTAL_COLS).fill("");
 
 const normalizeKey = (val) =>
   String(val ?? "")
-    .replace(/[\s\-_/]/g, "")
+    .replace(/[\s,\-_/]/g, "")
     .toUpperCase();
 
 const normalizeHeaderKey = (val) =>
@@ -300,14 +299,14 @@ const STOPPAGE_OPTIONS = [
   { code: "1", label: "1. Tooling change", colSpan: 2 },
   { code: "2", label: "2. New setting", colSpan: 3 },
   { code: "3", label: "3. Loading wire on machine", colSpan: 5 },
-  { code: "4", label: "4. Any other problem", colSpan: 5 },
+  { code: "4", label: "4. Any other problem", colSpan: 4 },
 ];
 
 const FORUM_CHANGE_OPTIONS = [
   { code: "1", label: "1. Man", colSpan: 2 },
   { code: "2", label: "2. Machine", colSpan: 3 },
   { code: "3", label: "3. Material", colSpan: 5 },
-  { code: "4", label: "4. Method", colSpan: 5 },
+  { code: "4", label: "4. Method", colSpan: 4 },
 ];
 
 const cellBorder = "border border-slate-900 align-middle p-0 break-words";
@@ -332,6 +331,7 @@ export default function App() {
   const [savedStaMap, setSavedStaMap] = useState({});
   const [savedStaList, setSavedStaList] = useState([]);
   const [savedReportsByLot, setSavedReportsByLot] = useState({});
+  const [savedSpecTemplates, setSavedSpecTemplates] = useState([]);
   const [qaInspectorOptions, setQaInspectorOptions] = useState(QA_INSPECTOR_OPTIONS);
   const [dbLoading, setDbLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -438,6 +438,7 @@ export default function App() {
         const staDocMap = {};
         const staEntryByNo = new Map();
         const lotMetaMap = {};
+        const specTemplateMap = new Map();
 
         for (const reportDoc of reportRes.value.docs) {
           const data = reportDoc.data();
@@ -451,6 +452,33 @@ export default function App() {
             for (const name of data.qaInspSigns) {
               const clean = String(name ?? "").trim().toUpperCase();
               if (clean) inspectorSet.add(clean);
+            }
+          }
+
+          // Cache spec template (cols 0..5 only: Sr. No. to SAMPLE SIZE & FREQUENCY) keyed by YP + Operation
+          const tplYpNorm = normalizeKey(data?.partNumber);
+          const tplOpNorm = normalizeKey(data?.operationName);
+          if (tplYpNorm && Array.isArray(data?.rows) && data.rows.length > 0) {
+            const specRows = data.rows
+              .map((r) => {
+                const row = createEmptyRow();
+                for (let c = 0; c <= 5; c++) {
+                  row[c] = Array.isArray(r) ? String(r[c] ?? "") : String(r?.[`c${c}`] ?? "");
+                }
+                return row;
+              })
+              .filter((row) => row.slice(0, 6).some((cell) => cell.trim() !== ""));
+            if (specRows.length > 0) {
+              const tplKey = `${tplYpNorm}__${tplOpNorm}`;
+              const existingTpl = specTemplateMap.get(tplKey);
+              if (!existingTpl || specRows.length > existingTpl.rows.length) {
+                specTemplateMap.set(tplKey, {
+                  ypNorm: tplYpNorm,
+                  opNorm: tplOpNorm,
+                  operationTitle: String(data?.operationTitle ?? ""),
+                  rows: specRows,
+                });
+              }
             }
           }
 
@@ -526,6 +554,7 @@ export default function App() {
         setSavedStaMap(staDocMap);
         setSavedStaList(staEntries);
         setSavedReportsByLot(lotMetaMap);
+        setSavedSpecTemplates(Array.from(specTemplateMap.values()));
         setQaInspectorOptions(Array.from(inspectorSet));
       } else {
         console.error("INSPECTION REPORTS load failed:", reportRes.reason);
@@ -756,6 +785,11 @@ export default function App() {
     return history.some((entry) => entry?.status === "OK");
   }, [form.settingHistory]);
 
+  // Lock Sr. No. through Setting Approval (cols 0..10) once a Lot / STA / saved report is loaded
+  const isSettingLocked = Boolean(
+    hasSelectedExistingLot || isLoadedReport || form.lotNumber.trim()
+  );
+
   const isSheetCompleteForLot = isSettingApprovalOk && Boolean(form.rmiNo.trim());
 
   const previewGeneratedLotNo = useMemo(() => {
@@ -792,21 +826,54 @@ export default function App() {
         : [];
 
     const finalMatches = processMatches.length > 0 ? processMatches : allMatches;
-    const autoRows = finalMatches.map((p, idx) => {
-      const row = createEmptyRow();
-      row[0] = String(p["SR. NO"] ?? idx + 1);
-      row[1] = String(p["DIMENSION"] ?? "");
-      row[2] = String(p["SIZE (MIN)"] ?? "");
-      row[3] = String(p["SIZE (MAX)"] ?? "");
-      row[4] = String(p["INSTRUMENT"] ?? "");
-      row[5] = String(p["SAMPLE SIZE & FREQUENCY"] ?? "");
-      return row;
-    });
-    const matchedOp = finalMatches[0]?.["OPERATION"]
-      ? String(finalMatches[0]["OPERATION"])
-      : "";
+    if (finalMatches.length > 0) {
+      const autoRows = finalMatches.map((p, idx) => {
+        const row = createEmptyRow();
+        row[0] = String(p["SR. NO"] ?? idx + 1);
+        row[1] = String(p["DIMENSION"] ?? "");
+        row[2] = String(p["SIZE (MIN)"] ?? "");
+        row[3] = String(p["SIZE (MAX)"] ?? "");
+        row[4] = String(p["INSTRUMENT"] ?? "");
+        row[5] = String(p["SAMPLE SIZE & FREQUENCY"] ?? "");
+        return row;
+      });
+      const matchedOp = finalMatches[0]?.["OPERATION"]
+        ? String(finalMatches[0]["OPERATION"])
+        : "";
 
-    return { finalMatches, autoRows, matchedOp };
+      return { finalMatches, autoRows, matchedOp };
+    }
+
+    // Fallback: reuse Sr. No. to SAMPLE SIZE & FREQUENCY (cols 0..5 ONLY)
+    // from any saved INSPECTION REPORTS record matching the same YP Number + Operation
+    const savedTpl =
+      (procNorm &&
+        savedSpecTemplates.find(
+          (tpl) =>
+            tpl.ypNorm === ypNorm &&
+            tpl.opNorm &&
+            (tpl.opNorm === procNorm ||
+              tpl.opNorm.includes(procNorm) ||
+              procNorm.includes(tpl.opNorm))
+        )) ||
+      savedSpecTemplates.find((tpl) => tpl.ypNorm === ypNorm);
+
+    if (savedTpl && savedTpl.rows.length > 0) {
+      const clonedSpecRows = savedTpl.rows.map((r) => {
+        const row = createEmptyRow();
+        for (let c = 0; c <= 5; c++) {
+          row[c] = String(r[c] ?? "");
+        }
+        return row;
+      });
+      return {
+        finalMatches: clonedSpecRows,
+        autoRows: clonedSpecRows,
+        matchedOp: savedTpl.operationTitle || "",
+      };
+    }
+
+    return { finalMatches: [], autoRows: [], matchedOp: "" };
   };
 
   const hasAnyRowData = (rows) =>
@@ -832,6 +899,31 @@ export default function App() {
     }
 
     let matchedPartResult = null;
+    // If user types an ISSUE NO. that already has a saved STA / Lot record, auto-load it immediately
+    if (field === "issueNo" && isFirstProcessEditable && !hasAnyRowData(form.rows)) {
+      const valNorm = normalizeKey(value);
+      if (valNorm.length >= 2) {
+        const matchedSavedSta =
+          savedStaList.find(
+            (e) => normalizeKey(e.issueNo) === valNorm && Boolean(e.lotNumber)
+          ) || savedStaList.find((e) => normalizeKey(e.issueNo) === valNorm);
+        if (matchedSavedSta?.docId) {
+          setForm((prev) => ({
+            ...prev,
+            issueNo: value,
+            lotNumber: matchedSavedSta.lotNumber || prev.lotNumber,
+            settingApprovalNo: matchedSavedSta.staNo || prev.settingApprovalNo,
+          }));
+          handleLoadReport(matchedSavedSta.docId, { clearOperatorInspection: true });
+          showToast(
+            `Loaded Issue ${value} — Lot ${matchedSavedSta.lotNumber || "—"} / ${matchedSavedSta.staNo}`,
+            "success"
+          );
+          return;
+        }
+      }
+    }
+
     if (matchedIssue && !hasAnyRowData(form.rows)) {
       const ypNo = String(matchedIssue["YP NO"] ?? "").trim();
       const proc = String(matchedIssue["PROCESS-1"] ?? form.operationName ?? "").trim();
@@ -979,6 +1071,7 @@ export default function App() {
   };
 
   const updateCell = (rowIndex, colIndex, value) => {
+    if (isSettingLocked && colIndex <= 10) return;
     setForm((prev) => {
       const nextRows = prev.rows.map((row, r) =>
         r === rowIndex ? row.map((cell, c) => (c === colIndex ? value : cell)) : row
@@ -1528,8 +1621,41 @@ export default function App() {
   const handleLoadPendingByIssueRmi = async () => {
     const issueNo = form.issueNo.trim();
     const rmiNo = form.rmiNo.trim();
+    if (!issueNo && !rmiNo) {
+      showToast("Enter ISSUE NO. (or both ISSUE NO. and RMI NO), then press Enter", "warning");
+      return;
+    }
+
+    const issueNorm = normalizeKey(issueNo);
+    const rmiNorm = normalizeKey(rmiNo);
+
+    // First look up saved STA / Lot record by ISSUE NO. (+ optional RMI NO)
+    const matchedSta =
+      savedStaList.find(
+        (e) =>
+          issueNorm &&
+          normalizeKey(e.issueNo) === issueNorm &&
+          (!rmiNorm || normalizeKey(e.rmiNo) === rmiNorm) &&
+          Boolean(e.lotNumber)
+      ) ||
+      savedStaList.find(
+        (e) =>
+          issueNorm &&
+          normalizeKey(e.issueNo) === issueNorm &&
+          (!rmiNorm || normalizeKey(e.rmiNo) === rmiNorm)
+      );
+
+    if (matchedSta?.docId) {
+      await handleLoadReport(matchedSta.docId, { clearOperatorInspection: true });
+      showToast(
+        `Loaded Issue ${issueNo} — Lot ${matchedSta.lotNumber || "—"} / ${matchedSta.staNo}`,
+        "success"
+      );
+      return;
+    }
+
     if (!issueNo || !rmiNo) {
-      showToast("Enter both ISSUE NO. and RMI NO, then press Enter", "warning");
+      showToast("No saved Lot/STA found for that ISSUE NO. — enter both ISSUE NO. and RMI NO", "warning");
       return;
     }
 
@@ -1539,6 +1665,45 @@ export default function App() {
     try {
       const snap = await getDoc(doc(db, REPORTS_COLLECTION, pendingId));
       if (!snap.exists()) {
+        // Fallback: check ISSUE DETAILS by normalized Issue No / RMI No and auto-fill header + spec rows
+        const matchedIssue = issueDetails.find((item) => {
+          const itemIssue = normalizeKey(getIssueField(item, ["ISSUE NO.", "ISSUE NO"]));
+          const itemRmi = normalizeKey(getIssueField(item, ["RMI NO", "RMI NO.", "RM NO"]));
+          return (issueNorm && itemIssue === issueNorm) || (rmiNorm && itemRmi === rmiNorm);
+        });
+        if (matchedIssue) {
+          const ypNo = String(matchedIssue["YP NO"] ?? "").trim();
+          const proc = String(matchedIssue["PROCESS-1"] ?? "").trim();
+          const res = ypNo ? matchPartDetailsRows(ypNo, proc, false) : { finalMatches: [], autoRows: [], matchedOp: "" };
+          setForm((prev) => ({
+            ...prev,
+            partName: String(matchedIssue["PART NAME"] ?? "").trim() || prev.partName,
+            partNumber: ypNo || prev.partNumber,
+            customerName: getIssueField(matchedIssue, ["CUSTOMER NAME", "CUSTOMER"]) || prev.customerName,
+            machineInfo: String(matchedIssue["MACHINE NO"] ?? "").trim() || prev.machineInfo,
+            toolDieNumber: getIssueField(matchedIssue, ["TOOL & DIE", "TOOL & DIE NUMBER", "DIE NO"]) || prev.toolDieNumber,
+            operatorName: getIssueField(matchedIssue, ["OPERATOR NAME", "OPERATOR"]) || prev.operatorName,
+            operationName: proc || prev.operationName,
+            operationTitle: res.matchedOp || prev.operationTitle,
+            issueNo: getIssueField(matchedIssue, ["ISSUE NO.", "ISSUE NO"]) || prev.issueNo,
+            rmSize: getIssueField(matchedIssue, ["SIZE", "RM SIZE", "WIRE SIZE"]) || prev.rmSize,
+            grade: getIssueField(matchedIssue, ["GRADE", "MATERIAL GRADE"]) || prev.grade,
+            rmiNo: getIssueField(matchedIssue, ["RMI NO", "RMI NO.", "RM NO"]) || prev.rmiNo,
+            issueWt: getIssueField(matchedIssue, ["ISSUE WT", "ISSUE WT.", "ISSUE WEIGHT"]) || prev.issueWt,
+            chWt: getIssueField(matchedIssue, ["CH WT.", "CH WT", "CH WEIGHT"]) || prev.chWt,
+            reqQty: getIssueField(matchedIssue, ["REQ. QTY", "REQ QTY", "REQUIRED QTY", "REQ. QUANTITY"]) || prev.reqQty,
+            productionQty: getIssueField(matchedIssue, ["Production Qty", "PRODUCTION QTY", "PROD QTY", "PROD. QTY", "PRODUCTION QUANTITY"]) || prev.productionQty,
+            balanceQty: getIssueField(matchedIssue, ["Balance Quantity", "BALANCE QUANTITY", "BALANCE QTY", "BAL QTY", "BAL. QTY"]) || prev.balanceQty,
+            rows: res.autoRows.length > 0 && !hasAnyRowData(prev.rows) ? res.autoRows : prev.rows,
+          }));
+          showToast(
+            res.autoRows.length > 0
+              ? `Loaded Issue ${issueNo || "—"} / RMI ${rmiNo || "—"} with ${res.autoRows.length} spec row(s)`
+              : `Loaded header for Issue ${issueNo || "—"} / RMI ${rmiNo || "—"}`,
+            "success"
+          );
+          return;
+        }
         showToast(
           `No saved partial sheet found for Issue ${issueNo} / RMI ${rmiNo}`,
           "info"
@@ -1596,6 +1761,51 @@ export default function App() {
   // - Normal IR mode (existing Lot selected from dropdown):
   //   atomically reserves the next unique YQA-IR-XX number.
   const handleSaveReport = async () => {
+    // Validate: any filled Setting Approval (1-5), Inspection (1-6), or Last Pcs column
+    // must have its required Time and Judgement filled before saving.
+    const missingItems = [];
+    const judgements = Array.isArray(form.judgement) ? form.judgement : [];
+    const inspTimes = Array.isArray(form.inspectionTimes) ? form.inspectionTimes : [];
+
+    // Setting Approval 1..5 (row cols 6..10, judgement idx 0..4, shared settingDateTime)
+    let anySettingFilled = false;
+    for (let s = 0; s < 5; s++) {
+      const colIdx = 6 + s;
+      const hasData = form.rows.some((row) => String(row?.[colIdx] ?? "").trim() !== "");
+      if (!hasData) continue;
+      anySettingFilled = true;
+      if (!String(judgements[s] ?? "").trim()) {
+        missingItems.push(`Setting ${s + 1} Judgement`);
+      }
+    }
+    if (anySettingFilled && !String(form.settingDateTime ?? "").trim()) {
+      missingItems.unshift("Setting Time");
+    }
+
+    // Inspection (BY Operator) 1..6 (row cols 11..16, judgement idx 5..10, inspectionTimes idx 0..5)
+    for (let k = 0; k < 6; k++) {
+      const colIdx = 11 + k;
+      const hasData = form.rows.some((row) => String(row?.[colIdx] ?? "").trim() !== "");
+      if (!hasData) continue;
+      if (!String(inspTimes[k] ?? "").trim()) {
+        missingItems.push(`Insp ${k + 1} Time`);
+      }
+      if (!String(judgements[5 + k] ?? "").trim()) {
+        missingItems.push(`Insp ${k + 1} Judgement`);
+      }
+    }
+
+    // Last Pcs Insp. By Q.A. Insp. (row col 17, judgement idx 11)
+    const hasLastPcsData = form.rows.some((row) => String(row?.[17] ?? "").trim() !== "");
+    if (hasLastPcsData && !String(judgements[11] ?? "").trim()) {
+      missingItems.push("Last Pcs Judgement");
+    }
+
+    if (missingItems.length > 0) {
+      showToast(`Cannot save — missing: ${missingItems.join(", ")}`, "error");
+      return;
+    }
+
     setSaving(true);
     try {
       const normalizedQaSettingSign = String(form.qaSettingSign ?? "")
@@ -2150,7 +2360,7 @@ export default function App() {
                   <YuLogo className="w-[70px] h-[68px] block mx-auto" />
                 </td>
 
-                <td colSpan={11} rowSpan={3} className={`${cellBorder} text-center px-3 py-1 bg-white`}>
+                <td colSpan={10} rowSpan={3} className={`${cellBorder} text-center px-3 py-1 bg-white`}>
                   {/* Screen editable title */}
                   <div className="font-['Trebuchet_MS',Arial,Helvetica,sans-serif] text-[19px] xl:text-[24px] font-extrabold tracking-[0.4px] text-slate-950 flex items-center justify-center flex-nowrap whitespace-nowrap gap-0.5 print:hidden">
                     <span>INPROCESS INSPECTION REPORT (</span>
@@ -2284,7 +2494,7 @@ export default function App() {
                 <td colSpan={5} className={cellBorder}>
                   <div className="flex items-center w-full h-full px-1.5 gap-1">
                     <span className="font-bold text-[11px] whitespace-nowrap shrink-0 text-slate-800">
-                      Part Number:
+                      YP Number:
                     </span>
                     <input
                       type="text"
@@ -2295,7 +2505,7 @@ export default function App() {
                     />
                   </div>
                 </td>
-                <td colSpan={7} className={cellBorder}>
+                <td colSpan={6} className={cellBorder}>
                   <div className="flex items-center justify-center w-full h-full px-1.5 gap-1">
                     <span className="font-bold text-[11px] whitespace-nowrap shrink-0 text-slate-800">
                       Customer Name:
@@ -2429,7 +2639,7 @@ export default function App() {
                     />
                   </div>
                 </td>
-                <td colSpan={4} className={cellBorder}>
+                <td colSpan={3} className={cellBorder}>
                   <div className="flex items-center w-full h-full px-1.5 gap-1">
                     <span className="font-bold text-[11px] leading-[1.05] shrink-0 text-slate-800">
                       Operator Name:
@@ -2520,7 +2730,7 @@ export default function App() {
 
               {/* ROW 5B: ISSUE & MATERIAL DETAILS STRIP (auto-filled from ISSUE DETAILS) */}
               <tr>
-                <td colSpan={20} className="border border-slate-900 p-0">
+                <td colSpan={19} className="border border-slate-900 p-0">
                   <div className="grid grid-cols-[1.15fr_0.9fr_1.05fr_1.15fr_0.9fr_0.9fr_0.95fr_1.05fr_1.05fr] w-full divide-x divide-slate-900">
                     {[
                       { label: "ISSUE NO.", field: "issueNo", placeholder: "Auto-fill" },
@@ -2693,15 +2903,6 @@ export default function App() {
                 <th colSpan={7} className={`${headerShaded} text-center font-bold text-[10.5px] leading-[1.15] px-1 py-1`}>
                   Inspection (BY Operator)
                 </th>
-                <th rowSpan={3} className={`${headerShaded} text-center font-bold text-[10px] leading-[1.15] px-1 py-1`}>
-                  Correct /
-                  <br />
-                  Incorrect
-                  <br />
-                  Dimension
-                  <br />
-                  (OK / Not OK)
-                </th>
                 <th rowSpan={3} className={`${headerShaded} text-center font-bold text-[10.5px] leading-[1.15] px-1 py-1`}>
                   REMARKS
                 </th>
@@ -2715,16 +2916,31 @@ export default function App() {
                       type="datetime-local"
                       value={form.settingDateTime}
                       onChange={(e) => updateField("settingDateTime", e.target.value)}
+                      disabled={isSettingLocked}
+                      title={
+                        isSettingLocked
+                          ? "Setting Time is locked for saved Lot/STA records"
+                          : undefined
+                      }
                       aria-label="Setting date and time"
-                      className="min-w-0 flex-1 max-w-[165px] text-[9.5px] font-medium border border-slate-300 rounded-[3px] bg-white px-1 py-[1px] outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-300 print:hidden"
+                      className={`min-w-0 flex-1 max-w-[165px] text-[9.5px] font-medium border border-slate-300 rounded-[3px] px-1 py-[1px] outline-none print:hidden ${
+                        isSettingLocked
+                          ? "bg-slate-100 text-slate-600 cursor-not-allowed"
+                          : "bg-white focus:border-blue-500 focus:ring-1 focus:ring-blue-300"
+                      }`}
                     />
                     <span className="hidden print:inline text-[8.5px] font-semibold text-black whitespace-nowrap">
                       {formatDateTimePrint(form.settingDateTime)}
                     </span>
                   </div>
                 </th>
-                <th colSpan={6} className={`${headerShaded} text-center font-bold text-[10.5px] leading-[1.15] px-1 py-0.5`}>
-                  Inspection Time <span className="font-medium text-slate-600 print:hidden">(Date &amp; Time)</span>
+                <th colSpan={6} className={`${headerShaded} text-center font-bold text-[10.5px] leading-[1.15] px-1.5 py-0.5`}>
+                  <div className="flex items-center justify-center gap-2">
+                    <span>Inspection Time</span>
+                    <span className="text-[9.5px] font-semibold px-1.5 py-[1px] rounded bg-white border border-slate-300 text-slate-800 whitespace-nowrap">
+                      {formatDatePrint(getTodayDateInput())}
+                    </span>
+                  </div>
                 </th>
                 <th rowSpan={2} className={`${headerShaded} text-center font-bold text-[10px] leading-[1.15] px-1 py-1`}>
                   Last Pcs
@@ -2735,7 +2951,7 @@ export default function App() {
                 </th>
               </tr>
 
-              <tr className="h-[56px] print:h-[42px]">
+              <tr className="h-[44px] print:h-[32px]">
                 <th className={`${headerShaded} text-center font-bold text-[10px] leading-[1.15] px-1 py-1`}>
                   SIZE
                   <br />
@@ -2754,13 +2970,13 @@ export default function App() {
                   </th>
                 ))}
 
-                {/* Inspection Time 1..6 with Date & Time inputs for Machine Operator */}
+                {/* Inspection Time 1..6 with manual Time input (date shown in header) */}
                 {[0, 1, 2, 3, 4, 5].map((idx) => (
                   <th
                     key={idx}
                     className={`${headerShaded} text-center align-top p-[2px]`}
                   >
-                    <div className="flex flex-col items-center gap-[2px] h-full justify-between">
+                    <div className="flex flex-col items-center gap-[3px] h-full justify-between">
                       <div className="w-full flex items-center justify-between px-0.5">
                         <span className="text-[10px] font-bold text-slate-900 leading-none">
                           {idx + 1}
@@ -2768,19 +2984,12 @@ export default function App() {
                         <button
                           type="button"
                           onClick={() => handleFillNow(idx)}
-                          title="Set current date & time"
+                          title="Set current time"
                           className="text-[8.5px] font-semibold px-1 py-[1px] rounded bg-white border border-slate-300 text-blue-700 hover:bg-blue-50 hover:border-blue-400 cursor-pointer leading-none print:hidden"
                         >
                           Now
                         </button>
                       </div>
-                      <input
-                        type="date"
-                        value={form.inspectionDates[idx]}
-                        onChange={(e) => updateInspectionDate(idx, e.target.value)}
-                        aria-label={`Inspection ${idx + 1} date`}
-                        className="w-full text-[8.5px] font-medium text-center border border-slate-300 rounded-[3px] bg-white px-0.5 py-[1px] outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-300 print:hidden"
-                      />
                       <input
                         type="time"
                         value={form.inspectionTimes[idx]}
@@ -2789,9 +2998,6 @@ export default function App() {
                         className="w-full text-[8.5px] font-medium text-center border border-slate-300 rounded-[3px] bg-white px-0.5 py-[1px] outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-300 print:hidden"
                       />
                       <div className="hidden print:flex flex-col items-center leading-[1.15] text-[7.5px] font-semibold text-black">
-                        {form.inspectionDates[idx] && (
-                          <span>{formatDatePrint(form.inspectionDates[idx])}</span>
-                        )}
                         {form.inspectionTimes[idx] && (
                           <span>{form.inspectionTimes[idx]}</span>
                         )}
@@ -2812,6 +3018,7 @@ export default function App() {
                   }`}
                 >
                   {row.map((cell, colIndex) => {
+                    if (colIndex === 18) return null;
                     const isCentered =
                       colIndex === 0 || (colIndex >= 6 && colIndex <= 17);
                     const isWrapTextCol = colIndex === 19;
@@ -2862,13 +3069,22 @@ export default function App() {
                               {cell}
                             </div>
                           )
-                        ) : !isEditMode ? (
+                        ) : !isEditMode || (isSettingLocked && colIndex <= 10) ? (
                           <div
                             className={`w-full min-h-[30px] print:min-h-[20px] flex items-center px-1.5 py-1 text-[10.5px] print:text-[9.5px] leading-[1.25] whitespace-normal break-words ${
                               outOfSpecClass || "text-slate-950"
                             } ${
+                              isEditMode && isSettingLocked && colIndex <= 10
+                                ? "bg-slate-100/80 select-text"
+                                : ""
+                            } ${
                               isCentered ? "justify-center text-center" : "text-left"
                             } ${colIndex === 0 ? "font-semibold" : ""}`}
+                            title={
+                              isEditMode && isSettingLocked && colIndex <= 10
+                                ? "Locked — Sr. No. to Setting Approval cannot be edited here"
+                                : undefined
+                            }
                           >
                             {cell}
                           </div>
@@ -2960,24 +3176,34 @@ export default function App() {
                       : idx < 11
                       ? `Inspection ${idx - 4} judgement`
                       : "Last Pcs judgement";
+                  const isSettingJudgementLocked = isSettingLocked && idx < 5;
                   return (
                     <td key={idx} className={cellBorder}>
                       <input
                         type="text"
-                        className={`${baseInput} text-center px-0.5 text-[10px] ${colorClass}`}
+                        readOnly={isSettingJudgementLocked}
+                        disabled={isSettingJudgementLocked}
+                        className={`${baseInput} text-center px-0.5 text-[10px] ${colorClass} ${
+                          isSettingJudgementLocked ? "cursor-not-allowed opacity-90" : ""
+                        }`}
                         placeholder="—"
                         value={val}
                         onChange={(e) => updateJudgement(idx, e.target.value)}
+                        title={
+                          isSettingJudgementLocked
+                            ? "Locked — Setting Approval judgement cannot be edited here"
+                            : undefined
+                        }
                         aria-label={label}
                       />
                     </td>
                   );
                 })}
-                <td colSpan={2} className={cellBorder}>
+                <td colSpan={1} className={cellBorder}>
                   <input
                     type="text"
                     className={`${baseInput} px-1.5 text-[10px]`}
-                    placeholder="OK / Not OK / Missing"
+                    placeholder="Remarks"
                     value={form.judgementRemarks || ""}
                     onChange={(e) => updateField("judgementRemarks", e.target.value)}
                     aria-label="Judgement remarks"
@@ -2989,16 +3215,25 @@ export default function App() {
                 <td colSpan={6} className={`${lightShaded} font-bold text-left px-2 py-1 whitespace-nowrap`}>
                   Q.A. Insp. Sign :-
                 </td>
-                <td colSpan={5} className={cellBorder}>
-                  <ComboBoxCell
-                    value={form.qaSettingSign || ""}
-                    options={qaInspectorOptions}
-                    onChange={(val) => updateField("qaSettingSign", val.toUpperCase())}
-                    placeholder="Select / type..."
-                    ariaLabel="Q.A. Insp. Sign for Setting Approval"
-                    uppercase
-                    centered
-                  />
+                <td colSpan={5} className={`${cellBorder} ${isSettingLocked ? "bg-slate-100/80" : ""}`}>
+                  {isSettingLocked ? (
+                    <div
+                      className="w-full min-h-[28px] flex items-center justify-center text-[10.5px] font-semibold text-slate-900 uppercase px-1"
+                      title="Locked — Setting Approval Q.A. Sign cannot be edited here"
+                    >
+                      {form.qaSettingSign || ""}
+                    </div>
+                  ) : (
+                    <ComboBoxCell
+                      value={form.qaSettingSign || ""}
+                      options={qaInspectorOptions}
+                      onChange={(val) => updateField("qaSettingSign", val.toUpperCase())}
+                      placeholder="Select / type..."
+                      ariaLabel="Q.A. Insp. Sign for Setting Approval"
+                      uppercase
+                      centered
+                    />
+                  )}
                 </td>
                 {Array.from({ length: 6 }, (_, idx) => {
                   const val = Array.isArray(form.qaInspSigns)
@@ -3019,7 +3254,7 @@ export default function App() {
                     </td>
                   );
                 })}
-                <td colSpan={3} className={cellBorder}>
+                <td colSpan={2} className={cellBorder}>
                   <input
                     type="text"
                     className={`${baseInput} px-1.5 text-[10px]`}
@@ -3056,7 +3291,7 @@ export default function App() {
                     onChange={(e) => updateField("qtyGood", e.target.value)}
                   />
                 </td>
-                <td colSpan={9} className={`${lightShaded} text-left font-bold px-2 py-1`}>
+                <td colSpan={8} className={`${lightShaded} text-left font-bold px-2 py-1`}>
                   Reasons for Machine Stoppage
                 </td>
               </tr>
@@ -3094,7 +3329,7 @@ export default function App() {
                     onChange={(e) => updateField("qtyRejected", e.target.value)}
                   />
                 </td>
-                <td colSpan={9} className={cellBorder}>
+                <td colSpan={8} className={cellBorder}>
                   <input
                     type="text"
                     className={`${baseInput} px-2`}
@@ -3167,7 +3402,7 @@ export default function App() {
 
               {Array.isArray(form.forumChangeCodes) && form.forumChangeCodes.length > 0 && (
                 <tr>
-                  <td colSpan={20} className={`${cellBorder} bg-blue-50/30`}>
+                  <td colSpan={19} className={`${cellBorder} bg-blue-50/30`}>
                     <div className="flex flex-col gap-1.5 px-2 py-1.5">
                       {FORUM_CHANGE_OPTIONS.filter((opt) =>
                         form.forumChangeCodes.includes(opt.code)
@@ -3195,7 +3430,7 @@ export default function App() {
 
               {/* SETTING HISTORY (1st to 5th progressive OK / Not OK) */}
               <tr>
-                <td colSpan={20} className={`${cellBorder} bg-white`}>
+                <td colSpan={19} className={`${cellBorder} bg-white`}>
                   <div className="flex flex-col divide-y divide-slate-200">
                     <div className="flex items-center justify-between px-2 py-1 bg-slate-100 border-b border-slate-300">
                       <span className="font-bold text-[11px] text-slate-800">
@@ -3275,34 +3510,6 @@ export default function App() {
                 </td>
               </tr>
 
-              <tr className="h-[32px] print:h-[25px]">
-                <td colSpan={9} className={cellBorder}>
-                  <div className="flex items-center w-full h-full px-2 gap-1">
-                    <span className="font-bold text-[11px] whitespace-nowrap shrink-0 text-slate-800">
-                      Inspected By:
-                    </span>
-                    <input
-                      type="text"
-                      className={`${baseInput} flex-1 min-w-0`}
-                      value={form.inspectedBy}
-                      onChange={(e) => updateField("inspectedBy", e.target.value)}
-                    />
-                  </div>
-                </td>
-                <td colSpan={11} className={cellBorder}>
-                  <div className="flex items-center w-full h-full px-2 gap-1">
-                    <span className="font-bold text-[11px] whitespace-nowrap shrink-0 text-slate-800">
-                      Approved By :
-                    </span>
-                    <input
-                      type="text"
-                      className={`${baseInput} flex-1 min-w-0`}
-                      value={form.approvedBy}
-                      onChange={(e) => updateField("approvedBy", e.target.value)}
-                    />
-                  </div>
-                </td>
-              </tr>
             </tfoot>
           </table>
         </div>
