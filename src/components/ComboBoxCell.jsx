@@ -7,6 +7,9 @@ export default function ComboBoxCell({
   onKeyDown,
   placeholder = "",
   ariaLabel,
+  uppercase = false,
+  centered = false,
+  compact = false,
 }) {
   const [open, setOpen] = useState(false);
   const [showAll, setShowAll] = useState(false);
@@ -74,7 +77,7 @@ export default function ComboBoxCell({
   }, [open]);
 
   const handleSelect = (opt) => {
-    onChange(opt);
+    onChange(uppercase ? String(opt).toUpperCase() : opt);
     setOpen(false);
     setShowAll(false);
     setHighlightedIndex(-1);
@@ -138,11 +141,13 @@ export default function ComboBoxCell({
   };
 
   return (
-    <div ref={containerRef} className="relative flex items-center w-full h-full min-h-[30px]">
+    <div ref={containerRef} className="relative flex items-center w-full h-full min-h-[28px]">
       <input
         ref={inputRef}
         type="text"
-        className="w-full h-full min-h-[30px] border-0 bg-transparent outline-none text-[10.5px] leading-[1.25] text-slate-950 pl-1.5 pr-5 py-1 focus:bg-blue-50 focus:shadow-[inset_0_0_0_1.5px_#3b82f6]"
+        className={`w-full h-full min-h-[28px] border-0 bg-transparent outline-none leading-[1.25] text-slate-950 py-1 focus:bg-blue-50 focus:shadow-[inset_0_0_0_1.5px_#3b82f6] ${
+          compact ? "text-[9.5px] pl-1 pr-4 font-semibold" : "text-[10.5px] pl-1.5 pr-5"
+        } ${uppercase ? "uppercase" : ""} ${centered ? "text-center" : ""}`}
         value={value}
         placeholder={placeholder}
         aria-label={ariaLabel}
@@ -154,7 +159,8 @@ export default function ComboBoxCell({
           setOpen(true);
         }}
         onChange={(e) => {
-          onChange(e.target.value);
+          const nextVal = uppercase ? e.target.value.toUpperCase() : e.target.value;
+          onChange(nextVal);
           setShowAll(false);
           setOpen(true);
           setHighlightedIndex(-1);

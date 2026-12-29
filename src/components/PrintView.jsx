@@ -249,6 +249,7 @@ export default function PrintView({ form }) {
                 </th>
                 <th colSpan={5} className={`${shaded} text-center font-bold text-[9.5px]`}>
                   Setting Approval (BY Q.A. Insp.)
+                  {form.settingApprovalNo ? ` (${form.settingApprovalNo})` : ""}
                 </th>
                 <th colSpan={7} className={`${shaded} text-center font-bold text-[9.5px]`}>
                   Inspection (BY Operator)
@@ -354,19 +355,50 @@ export default function PrintView({ form }) {
               {/* FOOTER BLOCK (ON EVERY PAGE) */}
               <tr className="h-[21px]">
                 <td colSpan={6} className={`${light} font-bold text-left px-1.5`}>
-                  Operator Sign. :-
+                  Judgement :-
                 </td>
-                <td colSpan={14} className={`${cell} px-1.5`}>
-                  {form.operatorSign}
+                {Array.from({ length: 12 }, (_, idx) => {
+                  const val = Array.isArray(form.judgement) ? form.judgement[idx] ?? "" : "";
+                  const norm = val.trim().toLowerCase();
+                  const colorClass =
+                    norm === "ok"
+                      ? "font-bold text-emerald-900"
+                      : norm === "not ok"
+                      ? "font-bold text-rose-800"
+                      : norm === "missing"
+                      ? "font-bold text-amber-800"
+                      : "font-semibold";
+                  return (
+                    <td
+                      key={idx}
+                      className={`${cell} text-center px-0.5 text-[8.5px] ${colorClass}`}
+                    >
+                      {val}
+                    </td>
+                  );
+                })}
+                <td colSpan={2} className={`${cell} px-1 text-[8.5px]`}>
+                  {form.judgementRemarks || ""}
                 </td>
               </tr>
 
               <tr className="h-[21px]">
-                <td colSpan={6} className={`${light} font-bold text-left px-1.5`}>
+                <td colSpan={6} className={`${light} font-bold text-left px-1.5 whitespace-nowrap`}>
                   Q.A. Insp. Sign :-
                 </td>
-                <td colSpan={14} className={`${cell} px-1.5`}>
-                  {form.qaInspSign}
+                <td colSpan={5} className={`${cell} text-center px-1 text-[8.5px] font-semibold`}>
+                  {form.qaSettingSign || ""}
+                </td>
+                {Array.from({ length: 6 }, (_, idx) => (
+                  <td
+                    key={idx}
+                    className={`${cell} text-center px-0.5 text-[7.5px] font-semibold`}
+                  >
+                    {Array.isArray(form.qaInspSigns) ? form.qaInspSigns[idx] ?? "" : ""}
+                  </td>
+                ))}
+                <td colSpan={3} className={`${cell} px-1 text-[8.5px]`}>
+                  {form.qaInspSign || ""}
                 </td>
               </tr>
 
@@ -434,10 +466,10 @@ export default function PrintView({ form }) {
                 })}
               </tr>
 
-              {/* FORUM CHANGE MANAGEMENT */}
+              {/* 4M CHANGE MANAGEMENT */}
               <tr className="h-[21px] text-[9px]">
                 <td colSpan={5} className={`${light} font-bold text-left px-1.5`}>
-                  Forum Change Management:
+                  4M:
                 </td>
                 {FORUM_CHANGE_OPTIONS.map((opt) => {
                   const selectedCodes = Array.isArray(form.forumChangeCodes)
@@ -490,9 +522,11 @@ export default function PrintView({ form }) {
                             <span className="font-bold">{ord}:</span>{" "}
                             <span>
                               {entry.status === "OK"
-                                ? "☑ OK"
+                                ? `☑ OK${entry.timestamp ? ` [${entry.timestamp}]` : ""}`
                                 : entry.status === "Not OK"
-                                ? `☑ Not OK${entry.remarks ? ` (${entry.remarks})` : ""}`
+                                ? `☑ Not OK${entry.remarks ? ` (${entry.remarks})` : ""}${
+                                    entry.timestamp ? ` [${entry.timestamp}]` : ""
+                                  }`
                                 : "☐ OK  ☐ Not OK"}
                             </span>
                           </span>
