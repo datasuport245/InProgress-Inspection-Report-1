@@ -33,6 +33,13 @@ const STOPPAGE_OPTIONS = [
   { code: "4", label: "4. Any other problem", colSpan: 5 },
 ];
 
+const FORUM_CHANGE_OPTIONS = [
+  { code: "1", label: "1. Man", colSpan: 2 },
+  { code: "2", label: "2. Machine", colSpan: 3 },
+  { code: "3", label: "3. Material", colSpan: 5 },
+  { code: "4", label: "4. Method", colSpan: 5 },
+];
+
 const formatDatePrint = (val) => {
   if (!val) return "";
   const m = String(val).match(/^(\d{4})-(\d{2})-(\d{2})$/);
@@ -105,8 +112,13 @@ export default function PrintView({ form }) {
               </tr>
 
               <tr className="h-[22px]">
-                <td colSpan={2} className={`${cell} text-center text-[9.5px]`}>
-                  Initial supply
+                <td
+                  colSpan={2}
+                  className={`${cell} text-center text-[9.5px] px-0.5 ${
+                    form.processType === "Initial supply" ? "font-bold" : ""
+                  }`}
+                >
+                  {form.processType === "Initial supply" ? "☑" : "☐"} Initial supply
                 </td>
                 <td colSpan={2} className={`${cell} text-center text-[9.5px] font-medium`}>
                   2 Hr
@@ -118,8 +130,13 @@ export default function PrintView({ form }) {
               </tr>
 
               <tr className="h-[24px]">
-                <td colSpan={2} className={`${cell} text-center text-[9.5px]`}>
-                  Production
+                <td
+                  colSpan={2}
+                  className={`${cell} text-center text-[9.5px] px-0.5 ${
+                    form.processType === "Production" ? "font-bold" : ""
+                  }`}
+                >
+                  {form.processType === "Production" ? "☑" : "☐"} Production
                 </td>
                 <td colSpan={2} className={`${cell} text-center text-[8.5px] leading-[1.1] px-0.5`}>
                   As per operation std (F-PD-10)
@@ -416,6 +433,47 @@ export default function PrintView({ form }) {
                   );
                 })}
               </tr>
+
+              {/* FORUM CHANGE MANAGEMENT */}
+              <tr className="h-[21px] text-[9px]">
+                <td colSpan={5} className={`${light} font-bold text-left px-1.5`}>
+                  Forum Change Management:
+                </td>
+                {FORUM_CHANGE_OPTIONS.map((opt) => {
+                  const selectedCodes = Array.isArray(form.forumChangeCodes)
+                    ? form.forumChangeCodes
+                    : [];
+                  const checked = selectedCodes.includes(opt.code);
+                  return (
+                    <td
+                      key={opt.code}
+                      colSpan={opt.colSpan}
+                      className={`${light} font-bold text-left px-1.5 ${
+                        checked ? "underline" : ""
+                      }`}
+                    >
+                      {checked ? `☑ ${opt.label}` : `☐ ${opt.label}`}
+                    </td>
+                  );
+                })}
+              </tr>
+
+              {Array.isArray(form.forumChangeCodes) && form.forumChangeCodes.length > 0 && (
+                <tr className="text-[8.5px]">
+                  <td colSpan={20} className={`${cell} px-1.5 py-0.5`}>
+                    <div className="flex flex-wrap gap-x-4 gap-y-0.5">
+                      {FORUM_CHANGE_OPTIONS.filter((opt) =>
+                        form.forumChangeCodes.includes(opt.code)
+                      ).map((opt) => (
+                        <span key={opt.code}>
+                          <span className="font-bold">{opt.label} Remarks:</span>{" "}
+                          <span>{form.forumChangeRemarks?.[opt.code] || ""}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </td>
+                </tr>
+              )}
 
               {/* SETTING HISTORY */}
               <tr className="text-[8.5px]">

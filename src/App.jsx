@@ -4,6 +4,7 @@ import { db } from "./firebase";
 import { fetchSheetCsv } from "./utils/csvParser";
 import PrintView from "./components/PrintView";
 import YuLogo from "./components/YuLogo";
+import ComboBoxCell from "./components/ComboBoxCell";
 import { isSettingOutOfSpec } from "./utils/specCheck";
 
 const DEFAULT_ROW_COUNT = 10;
@@ -180,6 +181,7 @@ const SETTING_ORDINALS = ["1st", "2nd", "3rd", "4th", "5th"];
 const createInitialState = (irNo = "YQA-IR-01") => ({
   inspectionReportNo: irNo,
   operationTitle: "1st OPERATION",
+  processType: "",
   reportDate: getTodayDateInput(),
   partName: "",
   partNumber: "",
@@ -211,6 +213,8 @@ const createInitialState = (irNo = "YQA-IR-01") => ({
   totalProdRight: "",
   stoppageReasonText: "",
   stoppageCodes: [],
+  forumChangeCodes: [],
+  forumChangeRemarks: {},
   inspectedBy: "",
   approvedBy: "",
 });
@@ -220,6 +224,13 @@ const STOPPAGE_OPTIONS = [
   { code: "2", label: "2. New setting", colSpan: 3 },
   { code: "3", label: "3. Loading wire on machine", colSpan: 5 },
   { code: "4", label: "4. Any other problem", colSpan: 5 },
+];
+
+const FORUM_CHANGE_OPTIONS = [
+  { code: "1", label: "1. Man", colSpan: 2 },
+  { code: "2", label: "2. Machine", colSpan: 3 },
+  { code: "3", label: "3. Material", colSpan: 5 },
+  { code: "4", label: "4. Method", colSpan: 5 },
 ];
 
 const cellBorder = "border border-slate-900 align-middle p-0 break-words";
@@ -403,6 +414,55 @@ export default function App() {
   }, []);
 
   // Filtered Lot No suggestions (searches LOT NO, YP NO, PART NAME, UNIQUEID, MACHINE NO)
+  const dimensionOptions = useMemo(() => {
+    const seen = new Set();
+    const list = [];
+    for (const p of partDetails) {
+      const val = getIssueField(p, ["DIMENSION", "Dimension"]);
+      if (!val) continue;
+      const key = val.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        list.push(val);
+      }
+    }
+    return list.sort((a, b) => a.localeCompare(b));
+  }, [partDetails]);
+
+  const instrumentOptions = useMemo(() => {
+    const seen = new Set();
+    const list = [];
+    for (const p of partDetails) {
+      const val = getIssueField(p, ["INSTRUMENT", "Instrument"]);
+      if (!val) continue;
+      const key = val.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        list.push(val);
+      }
+    }
+    return list.sort((a, b) => a.localeCompare(b));
+  }, [partDetails]);
+
+  const sampleFreqOptions = useMemo(() => {
+    const seen = new Set();
+    const list = [];
+    for (const p of partDetails) {
+      const val = getIssueField(p, [
+        "SAMPLE SIZE & FREQUENCY",
+        "SAMPLE SIZE AND FREQUENCY",
+        "Sample Size & Frequency",
+      ]);
+      if (!val) continue;
+      const key = val.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        list.push(val);
+      }
+    }
+    return list.sort((a, b) => a.localeCompare(b));
+  }, [partDetails]);
+
   const filteredLots = useMemo(() => {
     const q = form.lotNumber.trim().toLowerCase();
     const list = q
@@ -742,6 +802,29 @@ export default function App() {
         : [...prev.stoppageCodes, code];
       return { ...prev, stoppageCodes };
     });
+  };
+
+  const toggleForumChangeCode = (code) => {
+    setForm((prev) => {
+      const currentCodes = Array.isArray(prev.forumChangeCodes) ? prev.forumChangeCodes : [];
+      const exists = currentCodes.includes(code);
+      const forumChangeCodes = exists
+        ? currentCodes.filter((c) => c !== code)
+        : [...currentCodes, code];
+      return { ...prev, forumChangeCodes };
+    });
+  };
+
+  const updateForumChangeRemark = (code, text) => {
+    setForm((prev) => ({
+      ...prev,
+      forumChangeRemarks: {
+        ...(prev.forumChangeRemarks && typeof prev.forumChangeRemarks === "object"
+          ? prev.forumChangeRemarks
+          : {}),
+        [code]: text,
+      },
+    }));
   };
 
   const updateSettingHistoryStatus = (index, status) => {
@@ -1556,8 +1639,28 @@ export default function App() {
               </tr>
 
               <tr className="h-[28px]">
-                <td colSpan={2} className={`${cellBorder} text-center text-[10.5px]`}>
-                  Initial supply
+                <td
+                  colSpan={2}
+                  className={`${cellBorder} text-center text-[10.5px] px-1 ${
+                    form.processType === "Initial supply"
+                      ? "bg-blue-50 font-bold text-blue-900"
+                      : ""
+                  }`}
+                >
+                  <label className="inline-flex items-center justify-center gap-1 cursor-pointer select-none w-full h-full">
+                    <input
+                      type="checkbox"
+                      className="w-3.5 h-3.5 accent-blue-600 cursor-pointer print:hidden"
+                      checked={form.processType === "Initial supply"}
+                      onChange={() =>
+                        updateField(
+                          "processType",
+                          form.processType === "Initial supply" ? "" : "Initial supply"
+                        )
+                      }
+                    />
+                    <span>Initial supply</span>
+                  </label>
                 </td>
                 <td colSpan={2} className={`${cellBorder} text-center text-[10.5px] font-medium`}>
                   2 Hr
@@ -1569,8 +1672,28 @@ export default function App() {
               </tr>
 
               <tr className="h-[30px]">
-                <td colSpan={2} className={`${cellBorder} text-center text-[10.5px]`}>
-                  Production
+                <td
+                  colSpan={2}
+                  className={`${cellBorder} text-center text-[10.5px] px-1 ${
+                    form.processType === "Production"
+                      ? "bg-blue-50 font-bold text-blue-900"
+                      : ""
+                  }`}
+                >
+                  <label className="inline-flex items-center justify-center gap-1 cursor-pointer select-none w-full h-full">
+                    <input
+                      type="checkbox"
+                      className="w-3.5 h-3.5 accent-blue-600 cursor-pointer print:hidden"
+                      checked={form.processType === "Production"}
+                      onChange={() =>
+                        updateField(
+                          "processType",
+                          form.processType === "Production" ? "" : "Production"
+                        )
+                      }
+                    />
+                    <span>Production</span>
+                  </label>
                 </td>
                 <td colSpan={2} className={`${cellBorder} text-center text-[9.5px] leading-[1.15] px-1`}>
                   As per operation std (F-PD-10)
@@ -2030,8 +2153,7 @@ export default function App() {
                   {row.map((cell, colIndex) => {
                     const isCentered =
                       colIndex === 0 || (colIndex >= 6 && colIndex <= 17);
-                    const isWrapTextCol =
-                      (colIndex >= 1 && colIndex <= 5) || colIndex === 19;
+                    const isWrapTextCol = colIndex === 19;
                     const outOfSpec = isSettingOutOfSpec(row, colIndex);
                     const outOfSpecClass = outOfSpec
                       ? "bg-orange-200 text-orange-950 font-bold"
@@ -2089,6 +2211,33 @@ export default function App() {
                           >
                             {cell}
                           </div>
+                        ) : colIndex === 1 || colIndex === 4 || colIndex === 5 ? (
+                          <ComboBoxCell
+                            value={cell}
+                            options={
+                              colIndex === 1
+                                ? dimensionOptions
+                                : colIndex === 4
+                                ? instrumentOptions
+                                : sampleFreqOptions
+                            }
+                            onChange={(val) => updateCell(rowIndex, colIndex, val)}
+                            onKeyDown={(e) => handleGridKeyDown(e, rowIndex, colIndex)}
+                            placeholder={
+                              colIndex === 1
+                                ? "Dimension..."
+                                : colIndex === 4
+                                ? "Instrument..."
+                                : "Sample & Freq..."
+                            }
+                            ariaLabel={`Row ${rowIndex + 1} ${
+                              colIndex === 1
+                                ? "Dimension"
+                                : colIndex === 4
+                                ? "Instrument"
+                                : "Sample Size & Frequency"
+                            }`}
+                          />
                         ) : isWrapTextCol ? (
                           <textarea
                             rows={cell && String(cell).length > 18 ? 2 : 1}
@@ -2105,7 +2254,12 @@ export default function App() {
                         ) : (
                           <input
                             type="text"
-                            className={`${baseInput} h-full min-h-[30px] print:min-h-[20px] ${
+                            inputMode={colIndex === 2 || colIndex === 3 ? "decimal" : undefined}
+                            className={`${baseInput} ${
+                              colIndex === 2 || colIndex === 3
+                                ? "h-[30px] tabular-nums"
+                                : "h-full min-h-[30px]"
+                            } print:min-h-[20px] ${
                               isCentered ? "text-center" : ""
                             } ${colIndex === 0 ? "font-semibold" : ""} ${outOfSpecClass}`}
                             value={cell}
@@ -2252,6 +2406,66 @@ export default function App() {
                   );
                 })}
               </tr>
+
+              {/* FORUM CHANGE MANAGEMENT */}
+              <tr className="h-[30px] text-[10.5px] print:h-[23px]">
+                <td colSpan={5} className={`${lightShaded} font-bold text-left px-2 py-1`}>
+                  Forum Change Management:
+                </td>
+                {FORUM_CHANGE_OPTIONS.map((opt) => {
+                  const selectedCodes = Array.isArray(form.forumChangeCodes)
+                    ? form.forumChangeCodes
+                    : [];
+                  const checked = selectedCodes.includes(opt.code);
+                  return (
+                    <td
+                      key={opt.code}
+                      colSpan={opt.colSpan}
+                      className={`${lightShaded} font-bold text-left px-2 py-1 ${
+                        checked ? "bg-blue-50 text-blue-900" : ""
+                      }`}
+                    >
+                      <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          className="w-3.5 h-3.5 accent-blue-600 cursor-pointer print:hidden"
+                          checked={checked}
+                          onChange={() => toggleForumChangeCode(opt.code)}
+                        />
+                        <span className={checked ? "underline" : ""}>{opt.label}</span>
+                      </label>
+                    </td>
+                  );
+                })}
+              </tr>
+
+              {Array.isArray(form.forumChangeCodes) && form.forumChangeCodes.length > 0 && (
+                <tr>
+                  <td colSpan={20} className={`${cellBorder} bg-blue-50/30`}>
+                    <div className="flex flex-col gap-1.5 px-2 py-1.5">
+                      {FORUM_CHANGE_OPTIONS.filter((opt) =>
+                        form.forumChangeCodes.includes(opt.code)
+                      ).map((opt) => (
+                        <div key={opt.code} className="flex items-center gap-2">
+                          <span className="text-[10.5px] font-bold text-blue-950 whitespace-nowrap min-w-[130px]">
+                            {opt.label} Remarks:
+                          </span>
+                          <input
+                            type="text"
+                            className="flex-1 min-w-0 text-[10.5px] border border-blue-300 rounded bg-white px-2 py-1 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-300"
+                            placeholder={`Enter remarks for ${opt.label}`}
+                            value={form.forumChangeRemarks?.[opt.code] || ""}
+                            onChange={(e) =>
+                              updateForumChangeRemark(opt.code, e.target.value)
+                            }
+                            aria-label={`${opt.label} remarks`}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  </td>
+                </tr>
+              )}
 
               {/* SETTING HISTORY (1st to 5th progressive OK / Not OK) */}
               <tr>
