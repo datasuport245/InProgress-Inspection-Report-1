@@ -42,7 +42,10 @@ function sheetToExactRows(workbook, sheetName) {
   if (matrix.length === 0) return { headers: [], rows: [] };
 
   const rawHeaders = matrix[0].map((h, i) => {
-    const text = String(h ?? "").trim();
+    const text = String(h ?? "")
+      .replace(/\./g, "")
+      .replace(/\s+/g, " ")
+      .trim();
     return text || `COL_${i + 1}`;
   });
 
