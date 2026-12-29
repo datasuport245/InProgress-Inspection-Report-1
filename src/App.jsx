@@ -133,6 +133,50 @@ const parseIrNumber = (irStr) => {
   return match ? parseInt(match[1], 10) : 0;
 };
 
+// Lot-based daily Inspection Number helpers:
+// e.g. Lot No "18734L28J-1" -> prefix "18734L28-" -> "18734L28-01", "18734L28-02", ...
+const buildIrPrefixFromLot = (lotNo) => {
+  const clean = String(lotNo ?? "").trim().toUpperCase();
+  if (!clean) return "";
+  const stripped = clean.replace(/J-\d+$/i, "").replace(/-\d+$/, "");
+  return `${stripped}-`;
+};
+
+const formatLotIrNumber = (lotNo, seq) => {
+  const prefix = buildIrPrefixFromLot(lotNo);
+  if (!prefix) return "";
+  return `${prefix}${String(seq).padStart(2, "0")}`;
+};
+
+const parseLotIrSequence = (irStr, lotNo) => {
+  const prefix = buildIrPrefixFromLot(lotNo);
+  if (!prefix) return 0;
+  const clean = String(irStr ?? "").trim().toUpperCase();
+  if (!clean.startsWith(prefix)) return 0;
+  const suffix = clean.slice(prefix.length);
+  return /^\d+$/.test(suffix) ? parseInt(suffix, 10) : 0;
+};
+
+const isLotBasedIrId = (idStr) => /^[A-Z0-9]+-\d{2,}$/i.test(String(idStr ?? "").trim());
+
+const isAnyInspectionReportId = (idStr) =>
+  parseIrNumber(idStr) > 0 || isLotBasedIrId(idStr);
+
+// Strip ONLY "Inspection (BY Operator)" fields while keeping ALL header + Setting Approval data
+const clearOperatorInspectionFields = (formState) => ({
+  ...formState,
+  inspectionDates: Array(6).fill(""),
+  inspectionTimes: Array(6).fill(""),
+  qaInspSigns: Array(6).fill(""),
+  qaInspSign: "",
+  judgement: Array.from({ length: 12 }, (_, i) =>
+    i < 5 && Array.isArray(formState.judgement) ? formState.judgement[i] ?? "" : ""
+  ),
+  rows: (Array.isArray(formState.rows) ? formState.rows : []).map((row) =>
+    row.map((cell, cIdx) => (cIdx >= 11 && cIdx <= 17 ? "" : cell))
+  ),
+});
+
 const formatStaNumber = (num) => `STA-${String(num).padStart(2, "0")}`;
 
 const parseStaNumber = (staStr) => {
@@ -204,7 +248,7 @@ const createEmptySettingHistory = () =>
 
 const SETTING_ORDINALS = ["1st", "2nd", "3rd", "4th", "5th"];
 
-const createInitialState = (irNo = "YQA-IR-01") => ({
+const createInitialState = (irNo = "") => ({
   inspectionReportNo: irNo,
   settingApprovalNo: "",
   operationTitle: "1st OPERATION",
@@ -273,7 +317,7 @@ const baseInput =
   "w-full h-full min-h-[26px] border-0 bg-transparent outline-none text-[11.5px] text-slate-950 px-1.5 py-0.5 transition-colors focus:bg-blue-50 focus:shadow-[inset_0_0_0_1.5px_#3b82f6] print:min-h-[20px] print:text-[10px] print:focus:bg-transparent print:focus:shadow-none";
 
 export default function App() {
-  const [form, setForm] = useState(() => createInitialState("YQA-IR-01"));
+  const [form, setForm] = useState(() => createInitialState(""));
   const [isLoadedReport, setIsLoadedReport] = useState(false);
   const [hasSelectedExistingLot, setHasSelectedExistingLot] = useState(false);
   const [loadedDocId, setLoadedDocId] = useState("");
@@ -378,11 +422,11 @@ export default function App() {
       if (reportRes.status === "fulfilled") {
         const allDocIds = reportRes.value.docs.map((d) => d.id);
         irIds = allDocIds
-          .filter((id) => parseIrNumber(id) > 0)
-          .sort((a, b) => parseIrNumber(a) - parseIrNumber(b));
+          .filter((id) => isAnyInspectionReportId(id))
+          .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
         pendingIds = allDocIds.filter((id) => isPendingDocId(id));
         lotReportIds = allDocIds.filter(
-          (id) => parseIrNumber(id) === 0 && !isPendingDocId(id)
+          (id) => !isAnyInspectionReportId(id) && !isPendingDocId(id)
         );
         setSavedIrList(irIds);
         setSavedPendingIds(pendingIds);
@@ -418,13 +462,13 @@ export default function App() {
             const existingSta = staEntryByNo.get(rawSta);
             const currentPriority = isPendingDocId(docId)
               ? 1
-              : parseIrNumber(docId) > 0
+              : isAnyInspectionReportId(docId)
               ? 2
               : 3; // Prefer finalized Lot doc over IR/pending
             const existingPriority = existingSta
               ? isPendingDocId(existingSta.docId)
                 ? 1
-                : parseIrNumber(existingSta.docId) > 0
+                : isAnyInspectionReportId(existingSta.docId)
                 ? 2
                 : 3
               : 0;
@@ -442,7 +486,7 @@ export default function App() {
           }
 
           const rawLot = String(
-            data?.lotNumber || (!isPendingDocId(docId) && parseIrNumber(docId) === 0 ? docId : "")
+            data?.lotNumber || (!isPendingDocId(docId) && !isAnyInspectionReportId(docId) ? docId : "")
           )
             .trim()
             .toUpperCase();
@@ -458,10 +502,9 @@ export default function App() {
               partNumber: "",
               machineInfo: "",
             };
-            const irVal =
-              parseIrNumber(docId) > 0
-                ? docId
-                : String(data?.inspectionReportNo ?? "").trim().toUpperCase();
+            const irVal = isAnyInspectionReportId(docId)
+              ? docId
+              : String(data?.inspectionReportNo ?? "").trim().toUpperCase();
             if (irVal) existing.inspectionReportNo = irVal;
             if (parseStaNumber(rawSta) > 0) existing.settingApprovalNo = rawSta;
             if (!existing.issueNo && data?.issueNo) existing.issueNo = String(data.issueNo);
@@ -488,17 +531,6 @@ export default function App() {
         console.error("INSPECTION REPORTS load failed:", reportRes.reason);
         errors.push(`REPORTS: ${reportRes.reason?.code || reportRes.reason?.message || "failed"}`);
       }
-
-      const counterNum =
-        counterRes.status === "fulfilled" && counterRes.value.exists()
-          ? Number(counterRes.value.data()?.lastNumber ?? 0)
-          : 0;
-      const maxSavedNum = irIds.reduce((max, id) => Math.max(max, parseIrNumber(id)), 0);
-      const nextIr = formatIrNumber(Math.max(maxSavedNum, counterNum) + 1);
-      setForm((prev) => ({
-        ...prev,
-        inspectionReportNo: prev.lotNumber ? prev.inspectionReportNo : nextIr,
-      }));
 
       if (errors.length > 0) {
         showToast(errors[0], "error");
@@ -1217,13 +1249,16 @@ export default function App() {
 
     if (savedMeta?.docId) {
       setShowLotDropdown(false);
-      await handleLoadReport(savedMeta.docId);
+      await handleLoadReport(savedMeta.docId, { clearOperatorInspection: true });
       const tags = [savedMeta.settingApprovalNo, savedMeta.inspectionReportNo]
         .filter(Boolean)
         .join(" / ");
-      if (tags) {
-        showToast(`Loaded Lot ${lotNoRaw} (${tags})`, "success");
-      }
+      showToast(
+        tags
+          ? `Loaded Lot ${lotNoRaw} (${tags}) — ready for new daily Inspection`
+          : `Loaded Lot ${lotNoRaw} — ready for new daily Inspection`,
+        "success"
+      );
       return;
     }
 
@@ -1270,8 +1305,11 @@ export default function App() {
       : "";
 
     const parsedSetting = parseExcelDateTime(issue["SETTING DATE"]);
-    const maxIrNum = savedIrList.reduce((max, id) => Math.max(max, parseIrNumber(id)), 0);
-    const nextIrNo = formatIrNumber(maxIrNum + 1);
+    const maxLotIrSeq = savedIrList.reduce(
+      (max, id) => Math.max(max, parseLotIrSequence(id, lotNoRaw)),
+      0
+    );
+    const nextIrNo = formatLotIrNumber(lotNoRaw, maxLotIrSeq + 1);
 
     // Always open a fresh, clean sheet (specs + metadata only — NO filled operator readings).
     // Filled operator data is loaded ONLY when an Inspection Report No. is entered/loaded.
@@ -1328,8 +1366,9 @@ export default function App() {
     }
   };
 
-  // Load a saved report by Inspection Report No. (e.g. YQA-IR-01)
-  const handleLoadReport = async (irIdRaw) => {
+  // Load a saved report by Inspection Report No. (e.g. 18734L28-01 or legacy YQA-IR-01)
+  // Pass { clearOperatorInspection: true } when loading via STA or Lot No. so daily Inspection (BY Operator) stays blank.
+  const handleLoadReport = async (irIdRaw, { clearOperatorInspection = false } = {}) => {
     const irId = String(irIdRaw ?? "").trim().toUpperCase();
     if (!irId) return;
 
@@ -1353,7 +1392,21 @@ export default function App() {
           })
         : Array.from({ length: DEFAULT_ROW_COUNT }, createEmptyRow);
 
-      const restoredIr = parseIrNumber(irId) > 0 ? irId : String(data.inspectionReportNo ?? "");
+      const resolvedLotNo = String(data.lotNumber || (!isPendingDocId(irId) && !isAnyInspectionReportId(irId) ? irId : "")).trim();
+      const computeNextLotIr = (lotNo) => {
+        if (!lotNo) return "";
+        const maxSeq = savedIrList.reduce(
+          (max, id) => Math.max(max, parseLotIrSequence(id, lotNo)),
+          0
+        );
+        return formatLotIrNumber(lotNo, maxSeq + 1);
+      };
+
+      const restoredIr = clearOperatorInspection
+        ? computeNextLotIr(resolvedLotNo)
+        : isAnyInspectionReportId(irId)
+        ? irId
+        : String(data.inspectionReportNo ?? "");
       const restoredSettingHistory = Array.isArray(data.settingHistory) && data.settingHistory.length === 5
         ? data.settingHistory.map((item) => ({
             status: String(item?.status ?? ""),
@@ -1363,7 +1416,7 @@ export default function App() {
         : createEmptySettingHistory();
       // Backfill any missing Issue & Material Details fields from ISSUE DETAILS by LOT NO
       // (for older saved reports created before those fields existed)
-      const lotKey = normalizeKey(data.lotNumber);
+      const lotKey = normalizeKey(resolvedLotNo);
       const matchedIssue = lotKey
         ? issueDetails.find((item) => normalizeKey(item["LOT NO"]) === lotKey)
         : null;
@@ -1399,20 +1452,33 @@ export default function App() {
           }
         : {};
 
-      setForm({
+      const mergedForm = {
         ...createInitialState(restoredIr),
         ...data,
         ...issueBackfill,
+        lotNumber: resolvedLotNo || data.lotNumber || "",
         inspectionReportNo: restoredIr,
         settingHistory: restoredSettingHistory,
         rows: restoredRows,
-      });
-      setIsLoadedReport(true);
-      setLoadedDocId(irId);
-      setHasSelectedExistingLot(parseIrNumber(irId) > 0);
+      };
+
+      if (clearOperatorInspection) {
+        setForm(clearOperatorInspectionFields(mergedForm));
+        // Ready to save as a brand-new daily Inspection report under Lot-based IR No
+        setIsLoadedReport(false);
+        setLoadedDocId("");
+        setHasSelectedExistingLot(Boolean(resolvedLotNo));
+      } else {
+        setForm(mergedForm);
+        setIsLoadedReport(true);
+        setLoadedDocId(irId);
+        setHasSelectedExistingLot(isAnyInspectionReportId(irId));
+      }
       setIsEditMode(false);
       setShowIrDropdown(false);
-      showToast(`Loaded saved report ${irId}`, "success");
+      if (!clearOperatorInspection) {
+        showToast(`Loaded full report ${irId} (including Inspection)`, "success");
+      }
     } catch (err) {
       console.error("Failed to load report:", err);
       showToast(`Error loading ${irId}`, "error");
@@ -1420,6 +1486,7 @@ export default function App() {
   };
 
   // Load a saved Setting Approval record by STA number (e.g. STA-01 / STA 01)
+  // Loads all data EXCEPT Inspection (BY Operator), ready for new daily inspection entry.
   const handleLoadBySta = async (staRaw) => {
     const normalizedSta = normalizeStaNumber(staRaw);
     if (!normalizedSta || parseStaNumber(normalizedSta) === 0) {
@@ -1431,8 +1498,11 @@ export default function App() {
     setShowStaDropdown(false);
 
     if (mappedDocId) {
-      await handleLoadReport(mappedDocId);
-      showToast(`Loaded Setting Approval ${normalizedSta}`, "success");
+      await handleLoadReport(mappedDocId, { clearOperatorInspection: true });
+      showToast(
+        `Loaded Setting Approval ${normalizedSta} (Inspection by Operator cleared for daily entry)`,
+        "success"
+      );
       return;
     }
 
@@ -1440,8 +1510,11 @@ export default function App() {
     try {
       const snap = await getDoc(doc(db, REPORTS_COLLECTION, normalizedSta));
       if (snap.exists()) {
-        await handleLoadReport(normalizedSta);
-        showToast(`Loaded Setting Approval ${normalizedSta}`, "success");
+        await handleLoadReport(normalizedSta, { clearOperatorInspection: true });
+        showToast(
+          `Loaded Setting Approval ${normalizedSta} (Inspection by Operator cleared for daily entry)`,
+          "success"
+        );
       } else {
         showToast(`No saved record found for ${normalizedSta}`, "warning");
       }
@@ -1642,7 +1715,66 @@ export default function App() {
         return;
       }
 
-      // Case 3: NORMAL IR REPORT MODE (existing Lot selected): atomically reserve next YQA-IR-XX
+      // Case 3: LOT-BASED DAILY INSPECTION REPORT MODE
+      // e.g. Lot "18734L28J-1" -> "18734L28-01", "18734L28-02", "18734L28-03", ...
+      const activeLotNo = String(form.lotNumber ?? "").trim().toUpperCase();
+      if (activeLotNo) {
+        const fallbackLotIrSeq = savedIrList.reduce(
+          (max, id) => Math.max(max, parseLotIrSequence(id, activeLotNo)),
+          0
+        );
+
+        const savedIrId = await runTransaction(db, async (transaction) => {
+          let nextSeq = fallbackLotIrSeq + 1;
+          let candidateId = formatLotIrNumber(activeLotNo, nextSeq);
+          let candidateRef = doc(db, REPORTS_COLLECTION, candidateId);
+          let candidateSnap = await transaction.get(candidateRef);
+
+          while (candidateSnap.exists()) {
+            nextSeq += 1;
+            candidateId = formatLotIrNumber(activeLotNo, nextSeq);
+            candidateRef = doc(db, REPORTS_COLLECTION, candidateId);
+            candidateSnap = await transaction.get(candidateRef);
+          }
+
+          transaction.set(candidateRef, {
+            ...basePayload,
+            inspectionReportNo: candidateId,
+            lotNumber: activeLotNo,
+            reportType: "DAILY_INSPECTION",
+            status: "COMPLETED",
+            createdAt: new Date().toISOString(),
+          });
+
+          return candidateId;
+        });
+
+        setSavedIrList((prev) =>
+          Array.from(new Set([...prev, savedIrId])).sort((a, b) =>
+            a.localeCompare(b, undefined, { numeric: true })
+          )
+        );
+        setSavedReportsByLot((prev) => ({
+          ...prev,
+          [activeLotNo]: {
+            ...(prev[activeLotNo] || {}),
+            docId: prev[activeLotNo]?.docId || activeLotNo,
+            lotNumber: activeLotNo,
+            inspectionReportNo: savedIrId,
+            settingApprovalNo:
+              form.settingApprovalNo || prev[activeLotNo]?.settingApprovalNo || "",
+          },
+        }));
+        setForm((prev) => ({ ...prev, inspectionReportNo: savedIrId }));
+        setIsLoadedReport(true);
+        setLoadedDocId(savedIrId);
+        setHasSelectedExistingLot(true);
+        registerSavedQaNames();
+        showToast(`Saved daily inspection as ${savedIrId}!`, "success");
+        return;
+      }
+
+      // Legacy fallback if no Lot No is set: atomic YQA-IR-XX
       const counterRef = doc(db, COUNTER_DOC_PATH[0], COUNTER_DOC_PATH[1]);
       const fallbackMax = savedIrList.reduce(
         (max, id) => Math.max(max, parseIrNumber(id)),
@@ -1679,7 +1811,7 @@ export default function App() {
 
       setSavedIrList((prev) => {
         const set = new Set([...prev, savedIrId]);
-        return Array.from(set).sort((a, b) => parseIrNumber(a) - parseIrNumber(b));
+        return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
       });
       setForm((prev) => ({ ...prev, inspectionReportNo: savedIrId }));
       setIsLoadedReport(true);
@@ -1733,24 +1865,22 @@ export default function App() {
 
   const handleNewReport = () => {
     if (!window.confirm("Start a new blank inspection report?")) return;
-    const maxNum = savedIrList.reduce((max, id) => Math.max(max, parseIrNumber(id)), 0);
     rowsBackupRef.current = null;
     setIsLoadedReport(false);
     setLoadedDocId("");
     setHasSelectedExistingLot(false);
     setIsEditMode(false);
-    setForm(createInitialState(formatIrNumber(maxNum + 1)));
+    setForm(createInitialState(""));
   };
 
   const handleClearFormByLot = () => {
-    const maxNum = savedIrList.reduce((max, id) => Math.max(max, parseIrNumber(id)), 0);
     rowsBackupRef.current = null;
     setIsLoadedReport(false);
     setLoadedDocId("");
     setHasSelectedExistingLot(false);
     setIsEditMode(false);
     setShowLotDropdown(false);
-    setForm(createInitialState(formatIrNumber(maxNum + 1)));
+    setForm(createInitialState(""));
     showToast("Form cleared", "error");
   };
 
@@ -2348,7 +2478,7 @@ export default function App() {
                             handleLoadReport(form.inspectionReportNo);
                           }
                         }}
-                        placeholder={isLotGenerationMode ? "Skipped (Lot mode)" : "YQA-IR-01"}
+                        placeholder={isLotGenerationMode ? "Skipped (Lot mode)" : "18734L28-01"}
                         aria-label="Inspection Report Number"
                       />
                       <button
