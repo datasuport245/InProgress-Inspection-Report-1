@@ -10,6 +10,7 @@ import { isSettingOutOfSpec } from "./utils/specCheck";
 
 const DASHBOARD_PASSWORD = "QH@123";
 const DASHBOARD_HASH = "#dashboard";
+const DASHBOARD_ACTIVE_KEY = "ir_dashboard_active";
 
 const DEFAULT_ROW_COUNT = 10;
 const TOTAL_COLS = 20;
@@ -326,6 +327,7 @@ export default function App() {
   const [hasSelectedExistingLot, setHasSelectedExistingLot] = useState(false);
   const [loadedDocId, setLoadedDocId] = useState("");
   const [isEditMode, setIsEditMode] = useState(false);
+  const [dbHasToolDieNumber, setDbHasToolDieNumber] = useState(false);
 
   // Firestore data caches
   const [issueDetails, setIssueDetails] = useState([]);
@@ -344,11 +346,32 @@ export default function App() {
   const [toast, setToast] = useState(null);
   const [generatedLotPopup, setGeneratedLotPopup] = useState("");
 
-  // Dashboard states — if URL is #dashboard on reload, keep user on Dashboard gate and ask for password
-  const [showDashboard, setShowDashboard] = useState(false);
-  const [showPasswordModal, setShowPasswordModal] = useState(
-    () => typeof window !== "undefined" && window.location.hash === DASHBOARD_HASH
-  );
+  // Dashboard states:
+  // - Refreshing (F5) while on #dashboard stays on Dashboard WITHOUT asking password again
+  //   and silently refreshes data in the background.
+  // - Leaving to the Form clears the active flag so clicking Dashboard from Form requires password.
+  const [showDashboard, setShowDashboard] = useState(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return (
+        window.location.hash === DASHBOARD_HASH &&
+        window.sessionStorage.getItem(DASHBOARD_ACTIVE_KEY) === "1"
+      );
+    } catch {
+      return false;
+    }
+  });
+  const [showPasswordModal, setShowPasswordModal] = useState(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return (
+        window.location.hash === DASHBOARD_HASH &&
+        window.sessionStorage.getItem(DASHBOARD_ACTIVE_KEY) !== "1"
+      );
+    } catch {
+      return window.location.hash === DASHBOARD_HASH;
+    }
+  });
   const [dashboardPasswordInput, setDashboardPasswordInput] = useState("");
   const [dashboardPasswordError, setDashboardPasswordError] = useState("");
   const [showDashboardPassword, setShowDashboardPassword] = useState(false);
@@ -359,12 +382,18 @@ export default function App() {
   const [showIrDropdown, setShowIrDropdown] = useState(false);
   const [showStaDropdown, setShowStaDropdown] = useState(false);
   const [showYpDropdown, setShowYpDropdown] = useState(false);
+  const [showOpDropdown, setShowOpDropdown] = useState(false);
+
+  // 3-step cascading search state (YP Number -> Lot No. -> Operation)
+  const [cascadeYp, setCascadeYp] = useState("");
+  const [cascadeOpOptions, setCascadeOpOptions] = useState([]);
 
   const gridBodyRef = useRef(null);
   const lotBoxRef = useRef(null);
   const irBoxRef = useRef(null);
   const staBoxRef = useRef(null);
   const ypBoxRef = useRef(null);
+  const opBoxRef = useRef(null);
   const rowsBackupRef = useRef(null);
 
   const showToast = (message, type = "info") => {
@@ -602,6 +631,15 @@ export default function App() {
     loadData(false);
   }, [loadData]);
 
+  // Keep Dashboard data silently updated in the background every 5 minutes (saves Firestore free-tier reads)
+  useEffect(() => {
+    if (!showDashboard) return;
+    const timer = window.setInterval(() => {
+      loadData(false);
+    }, 300000);
+    return () => window.clearInterval(timer);
+  }, [showDashboard, loadData]);
+
   // Close dropdowns on outside click or Escape key
   useEffect(() => {
     const handleOutside = (e) => {
@@ -617,6 +655,9 @@ export default function App() {
       if (ypBoxRef.current && !ypBoxRef.current.contains(e.target)) {
         setShowYpDropdown(false);
       }
+      if (opBoxRef.current && !opBoxRef.current.contains(e.target)) {
+        setShowOpDropdown(false);
+      }
     };
     const handleKeyDown = (e) => {
       if (e.key === "Escape") {
@@ -624,13 +665,15 @@ export default function App() {
         setShowIrDropdown(false);
         setShowStaDropdown(false);
         setShowYpDropdown(false);
+        setShowOpDropdown(false);
         const active = document.activeElement;
         if (
           active &&
           ((lotBoxRef.current && lotBoxRef.current.contains(active)) ||
             (irBoxRef.current && irBoxRef.current.contains(active)) ||
             (staBoxRef.current && staBoxRef.current.contains(active)) ||
-            (ypBoxRef.current && ypBoxRef.current.contains(active)))
+            (ypBoxRef.current && ypBoxRef.current.contains(active)) ||
+            (opBoxRef.current && opBoxRef.current.contains(active)))
         ) {
           active.blur();
         }
@@ -728,8 +771,14 @@ export default function App() {
       });
     }
 
+    // If user started the YP -> Lot -> Operation cascade, show ONLY lots for that YP Number
+    const cascadeYpNorm = normalizeKey(cascadeYp);
+    const scoped = cascadeYpNorm
+      ? combined.filter((item) => normalizeKey(item["YP NO"]) === cascadeYpNorm)
+      : combined;
+
     const list = q
-      ? combined.filter((item) => {
+      ? scoped.filter((item) => {
           const lot = String(item["LOT NO"] ?? "").toLowerCase();
           const yp = String(item["YP NO"] ?? "").toLowerCase();
           const part = String(item["PART NAME"] ?? "").toLowerCase();
@@ -749,9 +798,9 @@ export default function App() {
             staNo.includes(q)
           );
         })
-      : combined;
+      : scoped;
     return list.slice(0, 40);
-  }, [form.lotNumber, issueDetails, savedReportsByLot]);
+  }, [form.lotNumber, issueDetails, savedReportsByLot, cascadeYp]);
 
   const filteredStas = useMemo(() => {
     const q = String(form.settingApprovalNo ?? "").trim().toUpperCase();
@@ -767,68 +816,55 @@ export default function App() {
     );
   }, [form.settingApprovalNo, savedStaList]);
 
-  // Searchable YP Number suggestions (saved STA/Lot records first, then ISSUE DETAILS)
+  // Unique YP Number suggestions for Step 1 of cascade (YP -> Lot No. -> Operation)
   const filteredYpMatches = useMemo(() => {
     const q = normalizeKey(form.partNumber);
-    const results = [];
-    const seen = new Set();
+    const ypMap = new Map();
+
+    const addYp = (ypRaw, partNameRaw, lotNoRaw, staNoRaw) => {
+      const yp = String(ypRaw ?? "").trim();
+      if (!yp) return;
+      const ypKey = normalizeKey(yp);
+      if (!ypMap.has(ypKey)) {
+        ypMap.set(ypKey, {
+          key: ypKey,
+          partNumber: yp,
+          partName: String(partNameRaw ?? "").trim(),
+          lots: new Set(),
+          stas: new Set(),
+        });
+      }
+      const entry = ypMap.get(ypKey);
+      if (!entry.partName && partNameRaw) entry.partName = String(partNameRaw).trim();
+      if (lotNoRaw) entry.lots.add(String(lotNoRaw).trim().toUpperCase());
+      if (staNoRaw) entry.stas.add(String(staNoRaw).trim().toUpperCase());
+    };
 
     for (const s of savedStaList) {
-      const yp = String(s.partNumber ?? "").trim();
-      if (!yp) continue;
-      const matches =
-        !q ||
-        normalizeKey(yp).includes(q) ||
-        normalizeKey(s.partName).includes(q) ||
-        normalizeKey(s.staNo).includes(q) ||
-        normalizeKey(s.lotNumber).includes(q);
-      if (!matches) continue;
-      const key = `STA__${s.staNo}__${s.docId}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      results.push({
-        key,
-        kind: "saved",
-        docId: s.docId,
-        staNo: s.staNo,
-        lotNumber: s.lotNumber,
-        issueNo: s.issueNo,
-        rmiNo: s.rmiNo,
-        partNumber: yp,
-        partName: s.partName,
-        machineInfo: s.machineInfo || "",
-      });
+      addYp(s.partNumber, s.partName, s.lotNumber, s.staNo);
     }
-
     for (const item of issueDetails) {
-      const yp = String(item["YP NO"] ?? "").trim();
-      if (!yp) continue;
-      const matches =
-        !q ||
-        normalizeKey(yp).includes(q) ||
-        normalizeKey(item["PART NAME"]).includes(q);
-      if (!matches) continue;
-      const lotNo = String(item["LOT NO"] ?? "").trim();
-      const issueNo = getIssueField(item, ["ISSUE NO.", "ISSUE NO"]);
-      const key = `ISSUE__${normalizeKey(yp)}__${normalizeKey(lotNo || issueNo || item.id)}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      results.push({
-        key,
-        kind: "issue",
-        issue: item,
-        lotNumber: lotNo,
-        issueNo,
-        rmiNo: getIssueField(item, ["RMI NO", "RMI NO.", "RM NO"]),
-        partNumber: yp,
-        partName: String(item["PART NAME"] ?? "").trim(),
-        machineInfo: String(item["MACHINE NO"] ?? "").trim(),
-      });
-      if (results.length >= 40) break;
+      addYp(item["YP NO"], item["PART NAME"], item["LOT NO"], "");
+    }
+    for (const p of partDetails) {
+      addYp(p["Y.P./NPD NUMBER"], p["PART NAME"], "", "");
     }
 
-    return results.slice(0, 40);
-  }, [form.partNumber, savedStaList, issueDetails]);
+    const list = Array.from(ypMap.values()).filter(
+      (entry) =>
+        !q ||
+        entry.key.includes(q) ||
+        normalizeKey(entry.partName).includes(q)
+    );
+    return list
+      .map((e) => ({
+        ...e,
+        lotCount: e.lots.size,
+        staList: Array.from(e.stas),
+      }))
+      .sort((a, b) => b.staList.length - a.staList.length || b.lotCount - a.lotCount)
+      .slice(0, 40);
+  }, [form.partNumber, savedStaList, issueDetails, partDetails]);
 
   const getNextStaNumber = useCallback(() => {
     const maxSta = savedStaList.reduce(
@@ -979,6 +1015,25 @@ export default function App() {
     rows.some((row) => row.some((cell) => String(cell ?? "").trim() !== ""));
 
   const updateField = (field, value) => {
+    // Once a record/Lot is loaded, lock all header metadata fields EXCEPT Customer Name, Operator Name,
+    // and search/lookup fields (YP, Lot, STA, IR, Issue, RMI) + interactive workflow fields.
+    const HEADER_LOCKED_FIELDS = [
+      "partName",
+      "machineInfo",
+      "operationTitle",
+      "reportDate",
+      "rmSize",
+      "grade",
+      "issueWt",
+      "chWt",
+      "reqQty",
+      "productionQty",
+      "balanceQty",
+    ];
+    if (isSettingLocked && HEADER_LOCKED_FIELDS.includes(field)) return;
+    if (isSettingLocked && field === "toolDieNumber" && dbHasToolDieNumber) return;
+    if (isSettingLocked && field === "operationName" && cascadeOpOptions.length === 0) return;
+
     let matchedIssue = null;
     let fetchedPartRowsCount = 0;
 
@@ -1503,10 +1558,193 @@ export default function App() {
     });
   };
 
+  // Collect unique Operations for a given YP Number + Lot No. across saved reports, ISSUE DETAILS, and PART DETAILS
+  const getOperationsForYpLot = useCallback(
+    (ypNo, lotNo) => {
+      const ypNorm = normalizeKey(ypNo);
+      const lotNorm = normalizeKey(lotNo);
+      const ops = new Set();
+
+      // From saved INSPECTION REPORTS
+      for (const r of allReportDocs) {
+        const isConverted =
+          isPendingDocId(r.docId) && String(r.status ?? "").toUpperCase() === "CONVERTED";
+        if (isConverted) continue;
+        const rLot = normalizeKey(r.lotNumber);
+        const rYp = normalizeKey(r.partNumber);
+        if ((lotNorm && rLot === lotNorm) || (ypNorm && rYp === ypNorm)) {
+          const op = String(r.operationName ?? "").trim();
+          if (op) ops.add(op);
+        }
+      }
+
+      // From ISSUE DETAILS (PROCESS-1 .. PROCESS-7)
+      for (const item of issueDetails) {
+        const iLot = normalizeKey(item["LOT NO"]);
+        const iYp = normalizeKey(item["YP NO"]);
+        if ((lotNorm && iLot === lotNorm) || (!lotNorm && ypNorm && iYp === ypNorm)) {
+          for (let p = 1; p <= 7; p++) {
+            const val = String(item[`PROCESS-${p}`] ?? "").trim();
+            if (val) ops.add(val);
+          }
+        }
+      }
+
+      // From PART DETAILS
+      if (ypNorm) {
+        for (const p of partDetails) {
+          const pYp = normalizeKey(p["Y.P./NPD NUMBER"]);
+          if (pYp && (pYp === ypNorm || pYp.includes(ypNorm) || ypNorm.includes(pYp))) {
+            const op = String(p["PROCESS"] ?? "").trim();
+            if (op) ops.add(op);
+          }
+        }
+      }
+
+      return Array.from(ops);
+    },
+    [allReportDocs, issueDetails, partDetails]
+  );
+
+  // Step 1 of cascade: user selects YP Number -> filter & open Lot No. dropdown
+  const handleSelectCascadeYp = (ypNo) => {
+    setCascadeYp(ypNo);
+    setCascadeOpOptions([]);
+    setShowYpDropdown(false);
+    setShowOpDropdown(false);
+    setForm((prev) => ({
+      ...prev,
+      partNumber: ypNo,
+      lotNumber: "",
+      operationName: "",
+    }));
+    setIsLoadedReport(false);
+    setLoadedDocId("");
+    setHasSelectedExistingLot(false);
+    setShowLotDropdown(true);
+    showToast(`Step 2: Select Lot No. for YP ${ypNo}`, "info");
+  };
+
+  // Step 3 of cascade: once YP + Lot + Operation are chosen, load FULL saved STA/Lot data
+  // (Sr. No. -> Setting Approval locked) OR fresh ISSUE DETAILS + spec rows (cols 0..5).
+  const handleLoadCascadeSelection = async (ypNo, lotNo, operationName) => {
+    const ypNorm = normalizeKey(ypNo);
+    const lotNorm = normalizeKey(lotNo);
+    const opNorm = normalizeKey(operationName);
+
+    setShowOpDropdown(false);
+    setShowLotDropdown(false);
+    setShowYpDropdown(false);
+    setCascadeYp("");
+    setCascadeOpOptions([]);
+
+    // Priority 1: Saved STA / Lot / Inspection report matching Lot + Operation
+    const savedMatch =
+      allReportDocs.find((r) => {
+        const isConverted =
+          isPendingDocId(r.docId) && String(r.status ?? "").toUpperCase() === "CONVERTED";
+        if (isConverted) return false;
+        const rLot = normalizeKey(r.lotNumber);
+        const rOp = normalizeKey(r.operationName);
+        return lotNorm && rLot === lotNorm && (!opNorm || !rOp || rOp === opNorm);
+      }) ||
+      allReportDocs.find((r) => {
+        const isConverted =
+          isPendingDocId(r.docId) && String(r.status ?? "").toUpperCase() === "CONVERTED";
+        if (isConverted) return false;
+        return lotNorm && normalizeKey(r.lotNumber) === lotNorm;
+      });
+
+    if (savedMatch?.docId) {
+      await handleLoadReport(savedMatch.docId, { clearOperatorInspection: true });
+      if (operationName) {
+        setForm((prev) => ({ ...prev, operationName }));
+      }
+      showToast(
+        `Loaded Lot ${lotNo} / ${operationName || "—"} (${savedMatch.settingApprovalNo || "saved"}) — Inspection blank for daily entry`,
+        "success"
+      );
+      return;
+    }
+
+    // Priority 2: Fresh ISSUE DETAILS + PART DETAILS / savedSpecTemplates
+    const matchedIssue =
+      issueDetails.find((i) => lotNorm && normalizeKey(i["LOT NO"]) === lotNorm) ||
+      issueDetails.find((i) => ypNorm && normalizeKey(i["YP NO"]) === ypNorm);
+
+    const resolvedYp = String(ypNo || matchedIssue?.["YP NO"] || "").trim();
+    const res = resolvedYp
+      ? matchPartDetailsRows(resolvedYp, operationName, false)
+      : { finalMatches: [], autoRows: [], matchedOp: "" };
+    const maxLotIrSeq = savedIrList.reduce(
+      (max, id) => Math.max(max, parseLotIrSequence(id, lotNo)),
+      0
+    );
+    const nextIrNo = lotNo ? formatLotIrNumber(lotNo, maxLotIrSeq + 1) : "";
+    const parsedSetting = parseExcelDateTime(matchedIssue?.["SETTING DATE"]);
+
+    setForm({
+      ...createInitialState(nextIrNo),
+      lotNumber: lotNo,
+      partName: String(matchedIssue?.["PART NAME"] ?? "").trim(),
+      partNumber: resolvedYp,
+      machineInfo: String(matchedIssue?.["MACHINE NO"] ?? "").trim(),
+      operationName: operationName || String(matchedIssue?.["PROCESS-1"] ?? "").trim(),
+      operationTitle: res.matchedOp || "1st OPERATION",
+      issueNo: matchedIssue ? getIssueField(matchedIssue, ["ISSUE NO.", "ISSUE NO"]) : "",
+      rmSize: matchedIssue ? getIssueField(matchedIssue, ["SIZE", "RM SIZE", "WIRE SIZE"]) : "",
+      grade: matchedIssue ? getIssueField(matchedIssue, ["GRADE", "MATERIAL GRADE"]) : "",
+      rmiNo: matchedIssue ? getIssueField(matchedIssue, ["RMI NO", "RMI NO.", "RM NO"]) : "",
+      issueWt: matchedIssue ? getIssueField(matchedIssue, ["ISSUE WT", "ISSUE WT.", "ISSUE WEIGHT"]) : "",
+      chWt: matchedIssue ? getIssueField(matchedIssue, ["CH WT.", "CH WT", "CH WEIGHT"]) : "",
+      reqQty: matchedIssue ? getIssueField(matchedIssue, ["REQ. QTY", "REQ QTY", "REQUIRED QTY", "REQ. QUANTITY"]) : "",
+      productionQty: matchedIssue ? getIssueField(matchedIssue, ["Production Qty", "PRODUCTION QTY", "PROD QTY", "PROD. QTY", "PRODUCTION QUANTITY"]) : "",
+      balanceQty: matchedIssue ? getIssueField(matchedIssue, ["Balance Quantity", "BALANCE QUANTITY", "BALANCE QTY", "BAL QTY", "BAL. QTY"]) : "",
+      reportDate: parsedSetting.date || getTodayDateInput(),
+      settingDateTime: parsedSetting.dateTime || "",
+      rows:
+        res.autoRows.length > 0
+          ? res.autoRows
+          : Array.from({ length: DEFAULT_ROW_COUNT }, createEmptyRow),
+    });
+    setIsLoadedReport(false);
+    setLoadedDocId("");
+    setHasSelectedExistingLot(Boolean(lotNo));
+    setIsEditMode(false);
+    showToast(
+      res.autoRows.length > 0
+        ? `Loaded ${res.autoRows.length} spec row(s) for ${lotNo} / ${operationName || "—"}`
+        : `Loaded Lot ${lotNo} / ${operationName || "—"}`,
+      "success"
+    );
+  };
+
   // Select a Lot No from Firestore ISSUE DETAILS / saved reports.
-  // If a saved record exists for this Lot No, load the FULL record (including STA, YQA-IR, Setting Approval & Inspection).
+  // If coming from YP cascade or multiple Operations exist, prompt Step 3 (Operation dropdown).
   const handleSelectLot = async (issue) => {
     const lotNoRaw = String(issue["LOT NO"] ?? "").trim();
+    const ypForLot = String(cascadeYp || issue["YP NO"] || "").trim();
+    const ops = getOperationsForYpLot(ypForLot, lotNoRaw);
+
+    if (cascadeYp || ops.length > 1) {
+      if (ops.length > 1) {
+        setCascadeOpOptions(ops);
+        setShowLotDropdown(false);
+        setShowOpDropdown(true);
+        setForm((prev) => ({
+          ...prev,
+          partNumber: ypForLot || prev.partNumber,
+          lotNumber: lotNoRaw,
+          operationName: "",
+        }));
+        showToast(`Step 3: Select Operation for Lot ${lotNoRaw}`, "info");
+        return;
+      }
+      // Exactly 0 or 1 operation -> load right away
+      await handleLoadCascadeSelection(ypForLot, lotNoRaw, ops[0] || "");
+      return;
+    }
+
     const lotKey = lotNoRaw.toUpperCase();
     const savedMeta =
       issue._savedDocId
@@ -1743,11 +1981,13 @@ export default function App() {
         // Ready to save as a brand-new daily Inspection report under Lot-based IR No
         setIsLoadedReport(false);
         setLoadedDocId("");
+        setDbHasToolDieNumber(Boolean(String(mergedForm.toolDieNumber ?? "").trim()));
         setHasSelectedExistingLot(Boolean(resolvedLotNo));
       } else {
         setForm(mergedForm);
         setIsLoadedReport(true);
         setLoadedDocId(irId);
+        setDbHasToolDieNumber(Boolean(String(mergedForm.toolDieNumber ?? "").trim()));
         setHasSelectedExistingLot(isAnyInspectionReportId(irId));
       }
       setIsEditMode(false);
@@ -2277,6 +2517,7 @@ export default function App() {
     setIsLoadedReport(false);
     setLoadedDocId("");
     setHasSelectedExistingLot(false);
+    setDbHasToolDieNumber(false);
     setIsEditMode(false);
     setForm(createInitialState(""));
   };
@@ -2286,11 +2527,15 @@ export default function App() {
     setIsLoadedReport(false);
     setLoadedDocId("");
     setHasSelectedExistingLot(false);
+    setDbHasToolDieNumber(false);
     setIsEditMode(false);
     setShowLotDropdown(false);
     setShowStaDropdown(false);
     setShowIrDropdown(false);
     setShowYpDropdown(false);
+    setShowOpDropdown(false);
+    setCascadeYp("");
+    setCascadeOpOptions([]);
     setForm(createInitialState(""));
     showToast("Form cleared", "error");
   };
@@ -2369,6 +2614,11 @@ export default function App() {
   const handleSubmitDashboardPassword = (e) => {
     e?.preventDefault();
     if (dashboardPasswordInput === DASHBOARD_PASSWORD) {
+      try {
+        window.sessionStorage.setItem(DASHBOARD_ACTIVE_KEY, "1");
+      } catch {
+        // Ignore storage errors
+      }
       setShowPasswordModal(false);
       setDashboardPasswordInput("");
       setDashboardPasswordError("");
@@ -2382,6 +2632,11 @@ export default function App() {
   };
 
   const handleBackToFormFromDashboard = () => {
+    try {
+      window.sessionStorage.removeItem(DASHBOARD_ACTIVE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
     setShowDashboard(false);
     if (window.location.hash === DASHBOARD_HASH) {
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
@@ -2389,6 +2644,11 @@ export default function App() {
   };
 
   const handleOpenRecordFromDashboard = async (docId, mode = "full") => {
+    try {
+      window.sessionStorage.removeItem(DASHBOARD_ACTIVE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
     setShowDashboard(false);
     if (window.location.hash === DASHBOARD_HASH) {
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
@@ -2586,12 +2846,13 @@ export default function App() {
           </button>
           <button
             type="button"
-            className="text-xs font-semibold px-2.5 py-1.5 rounded-md border border-slate-700 bg-transparent hover:bg-slate-800 text-slate-200 cursor-pointer transition-colors disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1.5 rounded-md border border-slate-700 bg-transparent hover:bg-slate-800 text-slate-200 cursor-pointer transition-colors disabled:opacity-70"
             onClick={() => loadData(true)}
             disabled={dbLoading}
-            title="Refresh latest data from Google Sheet"
+            title="Refresh latest data (auto-syncs every 5 min on Dashboard)"
           >
-            {dbLoading ? "Syncing..." : "↻ Sync"}
+            <span className={`inline-block ${dbLoading ? "animate-spin" : ""}`}>{"\u21BB"}</span>
+            <span>{dbLoading ? "Syncing..." : "Sync"}</span>
           </button>
           <button
             type="button"
@@ -2744,9 +3005,13 @@ export default function App() {
                     <span>INPROCESS INSPECTION REPORT (</span>
                     <input
                       type="text"
-                      className="w-[165px] xl:w-[215px] text-center bg-transparent border-0 border-b border-dashed border-slate-300 outline-none font-inherit text-inherit tracking-inherit focus:border-blue-600 focus:bg-blue-50"
+                      readOnly={isSettingLocked}
+                      className={`w-[165px] xl:w-[215px] text-center bg-transparent border-0 border-b border-dashed border-slate-300 outline-none font-inherit text-inherit tracking-inherit ${
+                        isSettingLocked ? "cursor-not-allowed" : "focus:border-blue-600 focus:bg-blue-50"
+                      }`}
                       value={form.operationTitle}
                       onChange={(e) => updateField("operationTitle", e.target.value)}
+                      title={isSettingLocked ? "Locked — only Customer Name & Operator Name can be edited" : undefined}
                       aria-label="Operation title"
                     />
                     <span>)</span>
@@ -2772,9 +3037,16 @@ export default function App() {
                   <input
                     type="date"
                     id="reportDate"
-                    className="w-full text-[9px] font-medium text-center border border-slate-300 rounded bg-white px-0 py-0.5 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-300 print:hidden"
+                    readOnly={isSettingLocked}
+                    disabled={isSettingLocked}
+                    className={`w-full text-[9px] font-medium text-center border border-slate-300 rounded px-0 py-0.5 outline-none print:hidden ${
+                      isSettingLocked
+                        ? "bg-slate-100 text-slate-600 cursor-not-allowed"
+                        : "bg-white focus:border-blue-500 focus:ring-1 focus:ring-blue-300"
+                    }`}
                     value={form.reportDate}
                     onChange={(e) => updateField("reportDate", e.target.value)}
+                    title={isSettingLocked ? "Locked — synced from Setting Approval Date" : undefined}
                   />
                   <span className="hidden print:block text-[9.5px] font-semibold text-black whitespace-nowrap">
                     {formatDatePrint(form.reportDate)}
@@ -2876,10 +3148,14 @@ export default function App() {
                     </span>
                     <input
                       type="text"
-                      className={`${baseInput} flex-1 min-w-0`}
+                      readOnly={isSettingLocked}
+                      className={`${baseInput} flex-1 min-w-0 ${
+                        isSettingLocked ? "bg-slate-50/80 text-slate-800 cursor-not-allowed" : ""
+                      }`}
                       placeholder="Auto-fills from Lot No"
                       value={form.partName}
                       onChange={(e) => updateField("partName", e.target.value)}
+                      title={isSettingLocked ? "Locked — only Customer Name & Operator Name can be edited" : undefined}
                     />
                   </div>
                 </td>
@@ -2932,20 +3208,7 @@ export default function App() {
                             <button
                               key={m.key}
                               type="button"
-                              onClick={async () => {
-                                setShowYpDropdown(false);
-                                if (m.kind === "saved") {
-                                  await handleLoadReport(m.docId, {
-                                    clearOperatorInspection: true,
-                                  });
-                                  showToast(
-                                    `Loaded YP ${m.partNumber} (${m.staNo}${m.lotNumber ? ` / ${m.lotNumber}` : ""})`,
-                                    "success"
-                                  );
-                                } else {
-                                  await handleSelectLot(m.issue);
-                                }
-                              }}
+                              onClick={() => handleSelectCascadeYp(m.partNumber)}
                               className="w-full text-left px-2.5 py-1.5 hover:bg-blue-50 border-b border-slate-100 last:border-b-0 cursor-pointer transition-colors"
                             >
                               <div className="flex items-center justify-between gap-2">
@@ -2953,22 +3216,21 @@ export default function App() {
                                   {m.partNumber}
                                 </span>
                                 <div className="flex items-center gap-1">
-                                  {m.staNo && (
-                                    <span className="text-[9px] font-bold px-1.5 py-[1px] rounded bg-amber-100 text-amber-900 border border-amber-300">
-                                      {m.staNo}
+                                  {m.staList.slice(0, 2).map((sta) => (
+                                    <span
+                                      key={sta}
+                                      className="text-[9px] font-bold px-1.5 py-[1px] rounded bg-amber-100 text-amber-900 border border-amber-300"
+                                    >
+                                      {sta}
                                     </span>
-                                  )}
-                                  {m.lotNumber && (
-                                    <span className="text-[9px] font-semibold px-1.5 py-[1px] rounded bg-slate-100 text-slate-700">
-                                      {m.lotNumber}
-                                    </span>
-                                  )}
+                                  ))}
+                                  <span className="text-[9px] font-semibold px-1.5 py-[1px] rounded bg-slate-100 text-slate-700">
+                                    {m.lotCount} {m.lotCount === 1 ? "Lot" : "Lots"}
+                                  </span>
                                 </div>
                               </div>
                               <div className="text-[10px] text-slate-600 truncate">
                                 {m.partName || "—"}
-                                {m.issueNo ? ` \u2022 Issue: ${m.issueNo}` : ""}
-                                {m.machineInfo ? ` \u2022 ${m.machineInfo}` : ""}
                               </div>
                             </button>
                           ))
@@ -3091,10 +3353,14 @@ export default function App() {
                     </span>
                     <input
                       type="text"
-                      className={`${baseInput} flex-1 min-w-0`}
+                      readOnly={isSettingLocked}
+                      className={`${baseInput} flex-1 min-w-0 ${
+                        isSettingLocked ? "bg-slate-50/80 text-slate-800 cursor-not-allowed" : ""
+                      }`}
                       placeholder="e.g. BM-20"
                       value={form.machineInfo}
                       onChange={(e) => updateField("machineInfo", e.target.value)}
+                      title={isSettingLocked ? "Locked — only Customer Name & Operator Name can be edited" : undefined}
                     />
                   </div>
                 </td>
@@ -3105,9 +3371,22 @@ export default function App() {
                     </span>
                     <input
                       type="text"
-                      className={`${baseInput} flex-1 min-w-0`}
+                      readOnly={isSettingLocked && dbHasToolDieNumber}
+                      className={`${baseInput} flex-1 min-w-0 ${
+                        isSettingLocked && dbHasToolDieNumber
+                          ? "bg-slate-50/80 text-slate-800 cursor-not-allowed"
+                          : ""
+                      }`}
+                      placeholder={
+                        isSettingLocked && !dbHasToolDieNumber ? "Enter Tool & Die No." : ""
+                      }
                       value={form.toolDieNumber}
                       onChange={(e) => updateField("toolDieNumber", e.target.value)}
+                      title={
+                        isSettingLocked && dbHasToolDieNumber
+                          ? "Locked — already saved in database"
+                          : undefined
+                      }
                     />
                   </div>
                 </td>
@@ -3124,17 +3403,62 @@ export default function App() {
                     />
                   </div>
                 </td>
-                <td colSpan={3} className={cellBorder}>
-                  <div className="flex items-center w-full h-full px-1.5 gap-1">
-                    <span className="font-bold text-[11px] whitespace-nowrap shrink-0 text-slate-800">
-                      Operation:
-                    </span>
-                    <input
-                      type="text"
-                      className={`${baseInput} flex-1 min-w-0`}
-                      value={form.operationName}
-                      onChange={(e) => updateField("operationName", e.target.value)}
-                    />
+                <td colSpan={3} className={`${cellBorder} relative overflow-visible`}>
+                  <div ref={opBoxRef} className="relative w-full h-full">
+                    <div className="flex items-center w-full h-full px-1.5 gap-1">
+                      <span className="font-bold text-[11px] whitespace-nowrap shrink-0 text-slate-800">
+                        Operation:
+                      </span>
+                      <input
+                        type="text"
+                        readOnly={isSettingLocked && cascadeOpOptions.length === 0}
+                        className={`${baseInput} flex-1 min-w-0 ${
+                          cascadeOpOptions.length > 0
+                            ? "font-bold text-blue-900 bg-blue-50/70"
+                            : isSettingLocked
+                            ? "bg-slate-50/80 text-slate-800 cursor-not-allowed"
+                            : ""
+                        }`}
+                        placeholder={cascadeOpOptions.length > 0 ? "Select operation..." : ""}
+                        value={form.operationName}
+                        onFocus={() => {
+                          if (cascadeOpOptions.length > 0) setShowOpDropdown(true);
+                        }}
+                        onChange={(e) => {
+                          updateField("operationName", e.target.value);
+                          if (cascadeOpOptions.length > 0) setShowOpDropdown(true);
+                        }}
+                        title={
+                          isSettingLocked && cascadeOpOptions.length === 0
+                            ? "Locked — only Customer Name & Operator Name can be edited"
+                            : undefined
+                        }
+                        autoComplete="off"
+                      />
+                    </div>
+                    {showOpDropdown && cascadeOpOptions.length > 0 && (
+                      <div className="absolute right-0 top-full mt-0.5 w-[220px] max-h-56 overflow-y-auto bg-white border border-blue-300 rounded-md shadow-xl z-40 print:hidden">
+                        <div className="sticky top-0 bg-blue-50 px-2.5 py-1 text-[10px] font-bold text-blue-900 border-b border-blue-200">
+                          Step 3: Select Operation ({cascadeOpOptions.length})
+                        </div>
+                        {cascadeOpOptions.map((op) => (
+                          <button
+                            key={op}
+                            type="button"
+                            onClick={() =>
+                              handleLoadCascadeSelection(
+                                cascadeYp || form.partNumber,
+                                form.lotNumber,
+                                op
+                              )
+                            }
+                            className="w-full text-left px-2.5 py-2 text-[11px] font-bold text-slate-900 hover:bg-blue-50 border-b border-slate-100 last:border-b-0 cursor-pointer"
+                          >
+                            {op}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </td>
 
@@ -3235,7 +3559,16 @@ export default function App() {
                         <div className="relative flex items-center w-full">
                           <input
                             type="text"
-                            className={`w-full min-h-[26px] border-0 bg-transparent outline-none text-[11px] font-semibold text-slate-950 px-1.5 py-0.5 text-center transition-colors focus:bg-blue-50 focus:shadow-[inset_0_0_0_1.5px_#3b82f6] ${
+                            readOnly={
+                              isSettingLocked &&
+                              field !== "issueNo" &&
+                              field !== "rmiNo"
+                            }
+                            className={`w-full min-h-[26px] border-0 bg-transparent outline-none text-[11px] font-semibold text-slate-950 px-1.5 py-0.5 text-center transition-colors ${
+                              isSettingLocked && field !== "issueNo" && field !== "rmiNo"
+                                ? "bg-slate-50/80 text-slate-700 cursor-not-allowed"
+                                : "focus:bg-blue-50 focus:shadow-[inset_0_0_0_1.5px_#3b82f6]"
+                            } ${
                               numeric ? "tabular-nums" : ""
                             } ${field === "issueNo" && form.issueNo ? "pr-5" : ""}`}
                             placeholder={placeholder}

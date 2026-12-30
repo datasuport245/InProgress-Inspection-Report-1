@@ -24,6 +24,7 @@ const TABS = [
   { id: "records", label: "All Records" },
   { id: "settings", label: "Setting History" },
   { id: "inspections", label: "Daily Inspections" },
+  { id: "tracking", label: "Tracking" },
   { id: "analytics", label: "Analytics" },
 ];
 
@@ -258,9 +259,25 @@ export default function Dashboard({
   onOpenRecord,
   onPrintRecord,
 }) {
-  const [activeTab, setActiveTab] = useState("overview");
+  const [activeTab, setActiveTab] = useState(() => {
+    if (typeof window === "undefined") return "overview";
+    try {
+      const saved = window.sessionStorage.getItem("ir_dashboard_active_tab");
+      return TABS.some((t) => t.id === saved) ? saved : "overview";
+    } catch {
+      return "overview";
+    }
+  });
   const [previousTab, setPreviousTab] = useState(null);
   const [search, setSearch] = useState("");
+
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem("ir_dashboard_active_tab", activeTab);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [activeTab]);
 
   const navigateToTab = (nextTab) => {
     if (nextTab === activeTab) return;
@@ -281,6 +298,12 @@ export default function Dashboard({
   const [activeLotQuery, setActiveLotQuery] = useState("");
   const [collapsedLots, setCollapsedLots] = useState({});
   const [collapsedAllRecLots, setCollapsedAllRecLots] = useState({});
+
+  // Tracking tab 3-step cascading state (YP Number -> Lot No. -> Operation)
+  const [trackYp, setTrackYp] = useState("");
+  const [trackLot, setTrackLot] = useState("");
+  const [trackOp, setTrackOp] = useState("");
+  const [showTrackYpDropdown, setShowTrackYpDropdown] = useState(false);
 
   const toggleLotGroup = (lotKey) => {
     setCollapsedLots((prev) => ({ ...prev, [lotKey]: !prev[lotKey] }));
@@ -510,6 +533,79 @@ export default function Dashboard({
     if (!q) return null;
     return activeLotsList.find((l) => l.lotNo.toUpperCase() === q) || null;
   }, [activeLotsList, activeLotQuery]);
+
+  // Tracking tab cascading option lists (YP -> Lot No. -> Operation)
+  const trackingData = useMemo(() => {
+    const norm = (v) => String(v ?? "").replace(/[\s,\-_/]/g, "").toUpperCase();
+    const ypSet = new Map();
+    const lotsForYp = new Map();
+    const opsForYpLot = new Set();
+
+    const ypNorm = norm(trackYp);
+    const lotNorm = norm(trackLot);
+
+    const registerYp = (yp) => {
+      const clean = String(yp ?? "").trim();
+      if (!clean) return;
+      const key = norm(clean);
+      if (!ypSet.has(key)) ypSet.set(key, clean);
+    };
+
+    for (const r of records) {
+      registerYp(r.partNumber);
+      if (ypNorm && norm(r.partNumber) === ypNorm) {
+        if (r.lotNumber) {
+          const lk = norm(r.lotNumber);
+          if (!lotsForYp.has(lk)) lotsForYp.set(lk, String(r.lotNumber).trim());
+        }
+        if (lotNorm && norm(r.lotNumber) === lotNorm && r.operationName) {
+          opsForYpLot.add(String(r.operationName).trim());
+        }
+      }
+    }
+
+    for (const item of issueDetails) {
+      const yp = getIssueCol(item, ["YP NO", "YP NUMBER"]);
+      const lot = getIssueCol(item, ["LOT NO", "LOT NO."]);
+      registerYp(yp);
+      if (ypNorm && norm(yp) === ypNorm) {
+        if (lot) {
+          const lk = norm(lot);
+          if (!lotsForYp.has(lk)) lotsForYp.set(lk, lot);
+        }
+        if (lotNorm && norm(lot) === lotNorm) {
+          for (let p = 1; p <= 7; p++) {
+            const op = String(item[`PROCESS-${p}`] ?? "").trim();
+            if (op) opsForYpLot.add(op);
+          }
+        }
+      }
+    }
+
+    const opNorm = norm(trackOp);
+    const matchedRecords =
+      ypNorm && lotNorm
+        ? records.filter(
+            (r) =>
+              norm(r.lotNumber) === lotNorm &&
+              (!opNorm || norm(r.operationName) === opNorm)
+          )
+        : ypNorm
+        ? records.filter((r) => norm(r.partNumber) === ypNorm)
+        : [];
+
+    const matchedIssue = lotNorm
+      ? issueDetails.find((i) => norm(getIssueCol(i, ["LOT NO", "LOT NO."])) === lotNorm)
+      : null;
+
+    return {
+      ypOptions: Array.from(ypSet.values()).sort((a, b) => a.localeCompare(b)),
+      lotOptions: Array.from(lotsForYp.values()).sort((a, b) => a.localeCompare(b)),
+      opOptions: Array.from(opsForYpLot).sort((a, b) => a.localeCompare(b)),
+      matchedRecords,
+      matchedIssue,
+    };
+  }, [records, issueDetails, trackYp, trackLot, trackOp]);
 
   // Dynamic dropdown filter options
   const filterOptions = useMemo(() => {
@@ -954,9 +1050,11 @@ export default function Dashboard({
             type="button"
             onClick={onSync}
             disabled={loading}
-            className="text-xs font-semibold px-3 py-1.5 rounded-lg border border-white/15 bg-white/10 hover:bg-white/20 text-white backdrop-blur cursor-pointer disabled:opacity-50 transition-all"
+            title="Manual sync (auto-syncs every 5 min)"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg border border-white/15 bg-white/10 hover:bg-white/20 text-white backdrop-blur cursor-pointer disabled:opacity-75 transition-all"
           >
-            {loading ? "Syncing..." : "\u21BB Sync"}
+            <span className={`inline-block ${loading ? "animate-spin" : ""}`}>{"\u21BB"}</span>
+            <span>{loading ? "Syncing..." : "Sync"}</span>
           </button>
           <button
             type="button"
@@ -1815,7 +1913,306 @@ export default function Dashboard({
           </div>
         )}
 
-        {/* TAB 5: ANALYTICS (INTERACTIVE DRILL-DOWN TABLES & CARDS) */}
+        {/* TAB 5: TRACKING (YP NUMBER -> LOT NO. -> OPERATION) */}
+        {activeTab === "tracking" && (
+          <div className="space-y-4">
+            <div className="bg-white border border-slate-200/80 rounded-2xl p-4 shadow-sm space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-900">
+                    Lot &amp; Operation Tracking
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Select YP Number &rarr; Lot No. &rarr; Operation to view complete tracking records below
+                  </p>
+                </div>
+                {(trackYp || trackLot || trackOp) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTrackYp("");
+                      setTrackLot("");
+                      setTrackOp("");
+                    }}
+                    className="text-xs font-bold px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 cursor-pointer"
+                  >
+                    Clear Selection
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {/* Step 1: YP Number (compact searchable dropdown) */}
+                <div className="flex flex-col gap-1 relative">
+                  <label className="text-[10.5px] font-extrabold uppercase tracking-wider text-blue-700">
+                    1. YP Number
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="text"
+                      value={trackYp}
+                      onFocus={() => setShowTrackYpDropdown(true)}
+                      onBlur={() => {
+                        window.setTimeout(() => setShowTrackYpDropdown(false), 150);
+                      }}
+                      onChange={(e) => {
+                        setTrackYp(e.target.value);
+                        setTrackLot("");
+                        setTrackOp("");
+                        setShowTrackYpDropdown(true);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") setShowTrackYpDropdown(false);
+                      }}
+                      placeholder="Enter or select YP Number..."
+                      autoComplete="off"
+                      className={`w-full text-xs font-bold border border-slate-300 rounded-xl px-3 py-2 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-200 ${
+                        trackYp ? "pr-7" : ""
+                      }`}
+                    />
+                    {trackYp && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTrackYp("");
+                          setTrackLot("");
+                          setTrackOp("");
+                        }}
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-rose-600 text-sm font-bold cursor-pointer"
+                        aria-label="Clear YP Number"
+                      >
+                        &times;
+                      </button>
+                    )}
+                  </div>
+                  {showTrackYpDropdown && (() => {
+                    const q = trackYp.trim().toLowerCase();
+                    const matches = q
+                      ? trackingData.ypOptions.filter((yp) => yp.toLowerCase().includes(q))
+                      : trackingData.ypOptions;
+                    const shown = matches.slice(0, 50);
+                    return (
+                      <div className="absolute left-0 right-0 top-full mt-1 max-h-52 overflow-y-auto bg-white border border-slate-300 rounded-xl shadow-xl z-40">
+                        <div className="sticky top-0 bg-slate-100 px-3 py-1 text-[10px] font-bold text-slate-600 border-b border-slate-200 flex justify-between">
+                          <span>Select YP Number</span>
+                          <span className="tabular-nums">{matches.length}</span>
+                        </div>
+                        {shown.length === 0 ? (
+                          <div className="px-3 py-3 text-[11px] text-slate-500 text-center">
+                            No matching YP Number
+                          </div>
+                        ) : (
+                          shown.map((yp) => (
+                            <button
+                              key={yp}
+                              type="button"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                setTrackYp(yp);
+                                setTrackLot("");
+                                setTrackOp("");
+                                setShowTrackYpDropdown(false);
+                              }}
+                              className={`w-full text-left px-3 py-1.5 text-xs font-semibold border-b border-slate-100 last:border-b-0 cursor-pointer ${
+                                trackYp.toLowerCase() === yp.toLowerCase()
+                                  ? "bg-blue-50 text-blue-900 font-bold"
+                                  : "text-slate-800 hover:bg-blue-50"
+                              }`}
+                            >
+                              {yp}
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                {/* Step 2: Lot No. */}
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10.5px] font-extrabold uppercase tracking-wider text-indigo-700">
+                    2. Lot Number
+                  </label>
+                  <select
+                    value={trackLot}
+                    disabled={!trackYp.trim()}
+                    onChange={(e) => {
+                      setTrackLot(e.target.value);
+                      setTrackOp("");
+                    }}
+                    className="text-xs font-bold border border-slate-300 rounded-xl px-3 py-2 bg-white outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
+                  >
+                    <option value="">
+                      {!trackYp.trim()
+                        ? "Select YP Number first"
+                        : trackingData.lotOptions.length === 0
+                        ? "No Lot Nos. found for this YP"
+                        : `Select Lot No. (${trackingData.lotOptions.length})`}
+                    </option>
+                    {trackingData.lotOptions.map((lot) => (
+                      <option key={lot} value={lot}>
+                        {lot}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Step 3: Operation */}
+                <div className="flex flex-col gap-1">
+                  <label className="text-[10.5px] font-extrabold uppercase tracking-wider text-emerald-700">
+                    3. Operation
+                  </label>
+                  <select
+                    value={trackOp}
+                    disabled={!trackLot}
+                    onChange={(e) => setTrackOp(e.target.value)}
+                    className="text-xs font-bold border border-slate-300 rounded-xl px-3 py-2 bg-white outline-none focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
+                  >
+                    <option value="">
+                      {!trackLot
+                        ? "Select Lot No. first"
+                        : trackingData.opOptions.length === 0
+                        ? "All Operations"
+                        : `All / Select Operation (${trackingData.opOptions.length})`}
+                    </option>
+                    {trackingData.opOptions.map((op) => (
+                      <option key={op} value={op}>
+                        {op}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            {/* Tracking Summary Strip (when Lot selected) */}
+            {trackLot && (
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="bg-white border border-slate-200 border-l-4 border-l-blue-600 rounded-xl p-3 shadow-sm">
+                  <div className="text-[10px] font-bold uppercase text-slate-500">Selected Lot</div>
+                  <div className="text-base font-extrabold text-slate-900 mt-0.5">{trackLot}</div>
+                  <div className="text-[10px] text-slate-500">{trackOp || "All Operations"}</div>
+                </div>
+                <div className="bg-white border border-slate-200 border-l-4 border-l-amber-500 rounded-xl p-3 shadow-sm">
+                  <div className="text-[10px] font-bold uppercase text-slate-500">STA / Setting</div>
+                  <div className="text-base font-extrabold text-amber-900 mt-0.5">
+                    {trackingData.matchedRecords.find((r) => r.settingApprovalNo)?.settingApprovalNo || "—"}
+                  </div>
+                  <div className="text-[10px] text-slate-500">
+                    {trackingData.matchedRecords.some((r) => r.settingStatus === "SETTING OK")
+                      ? "Setting Approved"
+                      : "Pending"}
+                  </div>
+                </div>
+                <div className="bg-white border border-slate-200 border-l-4 border-l-indigo-600 rounded-xl p-3 shadow-sm">
+                  <div className="text-[10px] font-bold uppercase text-slate-500">Inspections Found</div>
+                  <div className="text-xl font-extrabold text-indigo-900 mt-0.5 tabular-nums">
+                    {trackingData.matchedRecords.length}
+                  </div>
+                </div>
+                <div className="bg-white border border-slate-200 border-l-4 border-l-emerald-600 rounded-xl p-3 shadow-sm">
+                  <div className="text-[10px] font-bold uppercase text-slate-500">Req / Prod / Rem</div>
+                  <div className="text-xs font-extrabold text-slate-900 mt-1 tabular-nums">
+                    {(() => {
+                      const i = trackingData.matchedIssue;
+                      const req = i ? getIssueCol(i, ["REQ. QTY", "REQ QTY", "REQUIRED QTY"]) : "—";
+                      const prod = i ? getIssueCol(i, ["Production Qty", "PRODUCTION QTY", "PROD QTY"]) : "—";
+                      const bal = i ? getIssueCol(i, ["Balance Quantity", "BALANCE QUANTITY", "BALANCE QTY"]) : "—";
+                      return `${req || "0"} / ${prod || "0"} / ${bal || "0"}`;
+                    })()}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Tracking Data Table */}
+            <div className="bg-white border border-slate-200/80 rounded-2xl shadow-sm overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-[11px]">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-700">
+                    <tr>
+                      <th className="px-3 py-2 font-bold">Date</th>
+                      <th className="px-3 py-2 font-bold">STA</th>
+                      <th className="px-3 py-2 font-bold">Lot No.</th>
+                      <th className="px-3 py-2 font-bold">Inspection No.</th>
+                      <th className="px-3 py-2 font-bold">Operation</th>
+                      <th className="px-3 py-2 font-bold">Status</th>
+                      <th className="px-3 py-2 font-bold">Times</th>
+                      <th className="px-3 py-2 font-bold">Judgements</th>
+                      <th className="px-3 py-2 font-bold">Good / Rej</th>
+                      <th className="px-3 py-2 font-bold text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {!trackYp.trim() ? (
+                      <tr>
+                        <td colSpan={10} className="px-4 py-10 text-center text-slate-500">
+                          Start by selecting a <b>YP Number</b> above to track its Lots, Operations, and Inspections.
+                        </td>
+                      </tr>
+                    ) : trackingData.matchedRecords.length === 0 ? (
+                      <tr>
+                        <td colSpan={10} className="px-4 py-10 text-center text-slate-500">
+                          No saved inspection records found for this selection yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      trackingData.matchedRecords.map((r) => (
+                        <tr key={r.docId} className="hover:bg-blue-50/40">
+                          <td className="px-3 py-2 whitespace-nowrap">{formatDateShort(r.effectiveDate)}</td>
+                          <td className="px-3 py-2 font-bold text-amber-900 whitespace-nowrap">{r.settingApprovalNo || "—"}</td>
+                          <td className="px-3 py-2 font-bold whitespace-nowrap">{r.lotNumber || "—"}</td>
+                          <td className="px-3 py-2 font-extrabold text-indigo-900 whitespace-nowrap">{r.inspectionReportNo || r.docId}</td>
+                          <td className="px-3 py-2 whitespace-nowrap">{r.operationName || "—"}</td>
+                          <td className="px-3 py-2"><StatusBadge status={r.displayStatus} /></td>
+                          <td className="px-3 py-2 text-[10px]">
+                            {(Array.isArray(r.inspectionTimes) ? r.inspectionTimes : [])
+                              .filter(Boolean)
+                              .join(", ") || "—"}
+                          </td>
+                          <td className="px-3 py-2 whitespace-nowrap font-bold text-[10.5px]">
+                            <span className="text-emerald-700">OK:{r.okCount}</span>{" "}
+                            <span className="text-rose-700">NOK:{r.notOkCount}</span>{" "}
+                            <span className="text-amber-700">MIS:{r.missingCount}</span>
+                          </td>
+                          <td className="px-3 py-2 tabular-nums whitespace-nowrap">
+                            <span className="text-emerald-700 font-bold">{r.qtyGood || 0}</span> /{" "}
+                            <span className="text-rose-700 font-bold">{r.qtyRejected || 0}</span>
+                          </td>
+                          <td className="px-3 py-2 text-right whitespace-nowrap space-x-1">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedRecord(r)}
+                              className="text-[10px] font-bold px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 cursor-pointer"
+                            >
+                              View
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenInForm(r)}
+                              className="text-[10px] font-bold px-2 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+                            >
+                              Open
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onPrintRecord?.(r)}
+                              className="text-[10px] font-bold px-2 py-1 rounded bg-slate-900 hover:bg-slate-700 text-white cursor-pointer"
+                            >
+                              Print
+                            </button>
+                          </td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* TAB 6: ANALYTICS (INTERACTIVE DRILL-DOWN TABLES & CARDS) */}
         {activeTab === "analytics" && (() => {
           const machineAgg = new Map();
           const inspectorAgg = new Map();
