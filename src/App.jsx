@@ -2090,6 +2090,8 @@ export default function App() {
     setHasSelectedExistingLot(false);
     setIsEditMode(false);
     setShowLotDropdown(false);
+    setShowStaDropdown(false);
+    setShowIrDropdown(false);
     setForm(createInitialState(""));
     showToast("Form cleared", "error");
   };
@@ -2760,30 +2762,43 @@ export default function App() {
                         >
                           {label}
                         </div>
-                        <input
-                          type="text"
-                          className={`w-full min-h-[26px] border-0 bg-transparent outline-none text-[11px] font-semibold text-slate-950 px-1.5 py-0.5 text-center transition-colors focus:bg-blue-50 focus:shadow-[inset_0_0_0_1.5px_#3b82f6] ${
-                            numeric ? "tabular-nums" : ""
-                          }`}
-                          placeholder={placeholder}
-                          value={form[field]}
-                          onChange={(e) => updateField(field, e.target.value)}
-                          onKeyDown={(e) => {
-                            if (
-                              e.key === "Enter" &&
-                              (field === "issueNo" || field === "rmiNo")
-                            ) {
-                              e.preventDefault();
-                              handleLoadPendingByIssueRmi();
+                        <div className="relative flex items-center w-full">
+                          <input
+                            type="text"
+                            className={`w-full min-h-[26px] border-0 bg-transparent outline-none text-[11px] font-semibold text-slate-950 px-1.5 py-0.5 text-center transition-colors focus:bg-blue-50 focus:shadow-[inset_0_0_0_1.5px_#3b82f6] ${
+                              numeric ? "tabular-nums" : ""
+                            } ${field === "issueNo" && form.issueNo ? "pr-5" : ""}`}
+                            placeholder={placeholder}
+                            value={form[field]}
+                            onChange={(e) => updateField(field, e.target.value)}
+                            onKeyDown={(e) => {
+                              if (
+                                e.key === "Enter" &&
+                                (field === "issueNo" || field === "rmiNo")
+                              ) {
+                                e.preventDefault();
+                                handleLoadPendingByIssueRmi();
+                              }
+                            }}
+                            title={
+                              field === "issueNo" || field === "rmiNo"
+                                ? "Press Enter with ISSUE NO. & RMI NO filled to reopen a saved partial sheet"
+                                : undefined
                             }
-                          }}
-                          title={
-                            field === "issueNo" || field === "rmiNo"
-                              ? "Press Enter with ISSUE NO. & RMI NO filled to reopen a saved partial sheet"
-                              : undefined
-                          }
-                          aria-label={label}
-                        />
+                            aria-label={label}
+                          />
+                          {field === "issueNo" && form.issueNo && (
+                            <button
+                              type="button"
+                              onClick={handleClearFormByLot}
+                              title="Clear ISSUE NO. & reset whole form"
+                              aria-label="Clear Issue Number and reset form"
+                              className="absolute right-1 top-1/2 -translate-y-1/2 w-4 h-4 inline-flex items-center justify-center rounded-full bg-slate-200 hover:bg-rose-600 text-slate-700 hover:text-white text-[10px] font-bold leading-none cursor-pointer transition-colors print:hidden"
+                            >
+                              &times;
+                            </button>
+                          )}
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -2843,9 +2858,9 @@ export default function App() {
                         {form.settingApprovalNo && (
                           <button
                             type="button"
-                            onClick={() => updateField("settingApprovalNo", "")}
-                            title="Clear STA No."
-                            aria-label="Clear STA Number"
+                            onClick={handleClearFormByLot}
+                            title="Clear STA No. & reset whole form"
+                            aria-label="Clear STA Number and reset form"
                             className="absolute right-0.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 inline-flex items-center justify-center rounded-full bg-slate-200 hover:bg-rose-600 text-slate-700 hover:text-white text-[9px] font-bold leading-none cursor-pointer"
                           >
                             &times;
