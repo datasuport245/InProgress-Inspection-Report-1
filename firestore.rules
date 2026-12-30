@@ -17,6 +17,11 @@ service cloud.firestore {
       allow read, create, update: if true;
     }
 
+    // Setting Approval (STA) Records — Read & Write (No-delete)
+    match /STA%20RECORDS/{docId} {
+      allow read, create, update: if true;
+    }
+
     // Atomic IR Number Counter
     match /_counters/inspectionReports {
       allow read, create, update: if true;

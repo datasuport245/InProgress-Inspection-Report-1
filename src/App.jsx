@@ -3,13 +3,18 @@ import { collection, deleteDoc, doc, getDoc, getDocs, runTransaction, setDoc } f
 import { db } from "./firebase";
 import { fetchSheetCsv } from "./utils/csvParser";
 import PrintView from "./components/PrintView";
+import Dashboard from "./components/Dashboard";
 import YuLogo from "./components/YuLogo";
 import ComboBoxCell from "./components/ComboBoxCell";
 import { isSettingOutOfSpec } from "./utils/specCheck";
 
+const DASHBOARD_PASSWORD = "QH@123";
+const DASHBOARD_HASH = "#dashboard";
+
 const DEFAULT_ROW_COUNT = 10;
 const TOTAL_COLS = 20;
 const REPORTS_COLLECTION = "INSPECTION REPORTS";
+const STA_COLLECTION = "STA RECORDS";
 const COUNTER_DOC_PATH = ["_counters", "inspectionReports"];
 const PART_DETAILS_CSV_URL = import.meta.env.VITE_PART_DETAILS_CSV_URL || "";
 const ISSUE_DETAILS_CSV_URL = import.meta.env.VITE_ISSUE_DETAILS_CSV_URL || "";
@@ -332,11 +337,22 @@ export default function App() {
   const [savedStaList, setSavedStaList] = useState([]);
   const [savedReportsByLot, setSavedReportsByLot] = useState({});
   const [savedSpecTemplates, setSavedSpecTemplates] = useState([]);
+  const [allReportDocs, setAllReportDocs] = useState([]);
   const [qaInspectorOptions, setQaInspectorOptions] = useState(QA_INSPECTOR_OPTIONS);
   const [dbLoading, setDbLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState(null);
   const [generatedLotPopup, setGeneratedLotPopup] = useState("");
+
+  // Dashboard states — if URL is #dashboard on reload, keep user on Dashboard gate and ask for password
+  const [showDashboard, setShowDashboard] = useState(false);
+  const [showPasswordModal, setShowPasswordModal] = useState(
+    () => typeof window !== "undefined" && window.location.hash === DASHBOARD_HASH
+  );
+  const [dashboardPasswordInput, setDashboardPasswordInput] = useState("");
+  const [dashboardPasswordError, setDashboardPasswordError] = useState("");
+  const [showDashboardPassword, setShowDashboardPassword] = useState(false);
+  const [printOverrideForm, setPrintOverrideForm] = useState(null);
 
   // Searchable dropdown states
   const [showLotDropdown, setShowLotDropdown] = useState(false);
@@ -555,6 +571,9 @@ export default function App() {
         setSavedStaList(staEntries);
         setSavedReportsByLot(lotMetaMap);
         setSavedSpecTemplates(Array.from(specTemplateMap.values()));
+        setAllReportDocs(
+          reportRes.value.docs.map((d) => ({ docId: d.id, ...d.data() }))
+        );
         setQaInspectorOptions(Array.from(inspectorSet));
       } else {
         console.error("INSPECTION REPORTS load failed:", reportRes.reason);
@@ -790,6 +809,11 @@ export default function App() {
     hasSelectedExistingLot || isLoadedReport || form.lotNumber.trim()
   );
 
+  // Lock PROCESS checkbox once selected & saved on a record (can only be selected once per form)
+  const isProcessLocked = Boolean(
+    form.processType && (isLoadedReport || hasSelectedExistingLot)
+  );
+
   const isSheetCompleteForLot = isSettingApprovalOk && Boolean(form.rmiNo.trim());
 
   const previewGeneratedLotNo = useMemo(() => {
@@ -953,6 +977,12 @@ export default function App() {
     setForm((prev) => {
       const next = { ...prev, [field]: value };
 
+      // Keep top-right Form Date synced with Setting Time date (approval date)
+      if (field === "settingDateTime" && value) {
+        const m = String(value).match(/^(\d{4}-\d{2}-\d{2})/);
+        if (m) next.reportDate = m[1];
+      }
+
       if (matchedIssue) {
         // Auto-fill header metadata fields from ISSUE DETAILS
         const partName = String(matchedIssue["PART NAME"] ?? "").trim();
@@ -1113,6 +1143,68 @@ export default function App() {
     }));
   };
 
+  // Mirror Setting Approval data into dedicated Firestore collection: "STA RECORDS/{STA-XX}"
+  // so developers can directly view/edit any STA record in Firebase Console.
+  const syncStaRecordToFirestore = async (staNoRaw, sourceForm, linkedDocId = "") => {
+    const staNo = normalizeStaNumber(staNoRaw);
+    if (!staNo || parseStaNumber(staNo) === 0) return;
+    try {
+      const settingRows = (Array.isArray(sourceForm.rows) ? sourceForm.rows : []).map((row) => {
+        const obj = {};
+        for (let c = 0; c <= 10; c++) {
+          obj[`c${c}`] = Array.isArray(row) ? String(row[c] ?? "") : String(row?.[`c${c}`] ?? "");
+        }
+        return obj;
+      });
+      const settingHistory = Array.isArray(sourceForm.settingHistory)
+        ? sourceForm.settingHistory.map((h) => ({
+            status: String(h?.status ?? ""),
+            remarks: String(h?.remarks ?? ""),
+            timestamp: String(h?.timestamp ?? ""),
+          }))
+        : createEmptySettingHistory();
+      const settingStatus = settingHistory.some((h) => h.status === "OK")
+        ? "APPROVED"
+        : settingHistory.some((h) => h.status === "Not OK")
+        ? "REJECTED"
+        : "IN_PROGRESS";
+
+      await setDoc(
+        doc(db, STA_COLLECTION, staNo),
+        {
+          settingApprovalNo: staNo,
+          lotNumber: String(sourceForm.lotNumber ?? ""),
+          linkedDocId: String(linkedDocId ?? ""),
+          issueNo: String(sourceForm.issueNo ?? ""),
+          rmiNo: String(sourceForm.rmiNo ?? ""),
+          partNumber: String(sourceForm.partNumber ?? ""),
+          partName: String(sourceForm.partName ?? ""),
+          customerName: String(sourceForm.customerName ?? ""),
+          machineInfo: String(sourceForm.machineInfo ?? ""),
+          toolDieNumber: String(sourceForm.toolDieNumber ?? ""),
+          operatorName: String(sourceForm.operatorName ?? ""),
+          operationName: String(sourceForm.operationName ?? ""),
+          operationTitle: String(sourceForm.operationTitle ?? ""),
+          processType: String(sourceForm.processType ?? ""),
+          reportDate: String(sourceForm.reportDate ?? ""),
+          settingDateTime: String(sourceForm.settingDateTime ?? ""),
+          qaSettingSign: String(sourceForm.qaSettingSign ?? "").trim().toUpperCase(),
+          settingStatus,
+          settingHistory,
+          settingJudgements: Array.from({ length: 5 }, (_, i) =>
+            String((Array.isArray(sourceForm.judgement) ? sourceForm.judgement[i] : "") ?? "")
+          ),
+          rows: settingRows,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      );
+    } catch (err) {
+      // Non-blocking in case Firestore rules haven't been deployed for "STA RECORDS" yet
+      console.warn(`Could not sync ${STA_COLLECTION}/${staNo}:`, err);
+    }
+  };
+
   const generateAndSaveLotNumber = async (targetForm) => {
     const rmiNo = String(targetForm.rmiNo ?? "").trim();
     if (!rmiNo) {
@@ -1208,6 +1300,15 @@ export default function App() {
       }
 
       setSavedLotIds((prev) => Array.from(new Set([...prev, generatedLotNo])));
+      await syncStaRecordToFirestore(
+        staNo,
+        {
+          ...targetForm,
+          lotNumber: generatedLotNo,
+          qaSettingSign: normalizedQaSettingSign,
+        },
+        generatedLotNo
+      );
       setSavedStaMap((prev) => ({ ...prev, [staNo]: generatedLotNo }));
       setSavedStaList((prev) => {
         const filtered = prev.filter((e) => e.staNo !== staNo);
@@ -1275,6 +1376,8 @@ export default function App() {
     const current = Array.isArray(form.settingHistory)
       ? form.settingHistory
       : createEmptySettingHistory();
+    // Once ANY setting is marked OK, Setting History is permanently locked and cannot be changed
+    if (current.some((item) => item?.status === "OK")) return;
     const wasAlreadyOk = current[index]?.status === "OK";
     const nextStatus = current[index]?.status === status ? "" : status;
     const nextHistory = current.map((item, idx) => {
@@ -1313,6 +1416,7 @@ export default function App() {
   };
 
   const updateSettingHistoryRemarks = (index, remarks) => {
+    if (isSettingApprovalOk) return;
     setForm((prev) => {
       const current = Array.isArray(prev.settingHistory)
         ? prev.settingHistory
@@ -1545,10 +1649,14 @@ export default function App() {
           }
         : {};
 
+      const settingDateOnly = String(data.settingDateTime ?? "").match(/^(\d{4}-\d{2}-\d{2})/);
       const mergedForm = {
         ...createInitialState(restoredIr),
         ...data,
         ...issueBackfill,
+        reportDate: settingDateOnly
+          ? settingDateOnly[1]
+          : data.reportDate || getTodayDateInput(),
         lotNumber: resolvedLotNo || data.lotNumber || "",
         inspectionReportNo: restoredIr,
         settingHistory: restoredSettingHistory,
@@ -1764,6 +1872,9 @@ export default function App() {
     // Validate: any filled Setting Approval (1-5), Inspection (1-6), or Last Pcs column
     // must have its required Time and Judgement filled before saving.
     const missingItems = [];
+    if (!String(form.processType ?? "").trim()) {
+      missingItems.push("PROCESS (Initial supply / Production)");
+    }
     const judgements = Array.isArray(form.judgement) ? form.judgement : [];
     const inspTimes = Array.isArray(form.inspectionTimes) ? form.inspectionTimes : [];
 
@@ -1855,6 +1966,13 @@ export default function App() {
           inspectionReportNo:
             parseIrNumber(existingId) > 0 ? existingId : form.inspectionReportNo,
         });
+        if (parseStaNumber(form.settingApprovalNo) > 0) {
+          await syncStaRecordToFirestore(
+            form.settingApprovalNo,
+            { ...form, qaSettingSign: normalizedQaSettingSign },
+            existingId
+          );
+        }
         registerSavedQaNames();
         showToast(`Updated ${existingId}!`, "success");
         return;
@@ -1894,6 +2012,11 @@ export default function App() {
         });
 
         setSavedPendingIds((prev) => Array.from(new Set([...prev, pendingId])));
+        await syncStaRecordToFirestore(
+          staNo,
+          { ...form, lotNumber: "", qaSettingSign: normalizedQaSettingSign },
+          pendingId
+        );
         setSavedStaMap((prev) => ({ ...prev, [staNo]: pendingId }));
         setSavedStaList((prev) => {
           const filtered = prev.filter((e) => e.staNo !== staNo);
@@ -2148,8 +2271,177 @@ export default function App() {
     }
   };
 
+  const handleOpenDashboardClick = () => {
+    setDashboardPasswordInput("");
+    setDashboardPasswordError("");
+    setShowDashboardPassword(false);
+    setShowPasswordModal(true);
+    if (window.location.hash !== DASHBOARD_HASH) {
+      window.history.replaceState(null, "", DASHBOARD_HASH);
+    }
+  };
+
+  const handleClosePasswordModal = () => {
+    setShowPasswordModal(false);
+    setDashboardPasswordInput("");
+    setDashboardPasswordError("");
+    if (window.location.hash === DASHBOARD_HASH && !showDashboard) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+  };
+
+  const handleSubmitDashboardPassword = (e) => {
+    e?.preventDefault();
+    if (dashboardPasswordInput === DASHBOARD_PASSWORD) {
+      setShowPasswordModal(false);
+      setDashboardPasswordInput("");
+      setDashboardPasswordError("");
+      setShowDashboard(true);
+      if (window.location.hash !== DASHBOARD_HASH) {
+        window.history.replaceState(null, "", DASHBOARD_HASH);
+      }
+    } else {
+      setDashboardPasswordError("Incorrect password. Please try again.");
+    }
+  };
+
+  const handleBackToFormFromDashboard = () => {
+    setShowDashboard(false);
+    if (window.location.hash === DASHBOARD_HASH) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+  };
+
+  const handleOpenRecordFromDashboard = async (docId, mode = "full") => {
+    setShowDashboard(false);
+    if (window.location.hash === DASHBOARD_HASH) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+    await handleLoadReport(docId, {
+      clearOperatorInspection: mode === "setting",
+    });
+  };
+
+  const handlePrintRecordFromDashboard = (rec) => {
+    const printForm = {
+      ...createInitialState(rec.inspectionReportNo || ""),
+      ...rec,
+      rows: Array.isArray(rec.rows) ? rec.rows : createInitialState("").rows,
+      inspectionDates: Array.isArray(rec.inspectionDates)
+        ? rec.inspectionDates
+        : Array(6).fill(""),
+      inspectionTimes: Array.isArray(rec.inspectionTimes)
+        ? rec.inspectionTimes
+        : Array(6).fill(""),
+      settingHistory: Array.isArray(rec.settingHistory)
+        ? rec.settingHistory
+        : createEmptySettingHistory(),
+      stoppageCodes: Array.isArray(rec.stoppageCodes) ? rec.stoppageCodes : [],
+      forumChangeCodes: Array.isArray(rec.forumChangeCodes) ? rec.forumChangeCodes : [],
+      forumChangeRemarks:
+        rec.forumChangeRemarks && typeof rec.forumChangeRemarks === "object"
+          ? rec.forumChangeRemarks
+          : {},
+    };
+    setPrintOverrideForm(printForm);
+    window.setTimeout(() => {
+      window.print();
+      window.setTimeout(() => setPrintOverrideForm(null), 500);
+    }, 120);
+  };
+
+  if (showDashboard) {
+    return (
+      <>
+        <PrintView form={printOverrideForm || form} />
+        <Dashboard
+          reports={allReportDocs}
+          issueDetails={issueDetails}
+          loading={dbLoading}
+          onSync={() => loadData(true)}
+          onBackToForm={handleBackToFormFromDashboard}
+          onOpenRecord={handleOpenRecordFromDashboard}
+          onPrintRecord={handlePrintRecordFromDashboard}
+        />
+      </>
+    );
+  }
+
   return (
     <div className="min-h-screen w-full flex flex-col bg-slate-100 print:bg-white">
+      {/* Dashboard Password Modal */}
+      {showPasswordModal && (
+        <div
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-900/60 backdrop-blur-[1px] p-4 print:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="dashboard-lock-title"
+        >
+          <form
+            onSubmit={handleSubmitDashboardPassword}
+            className="bg-white rounded-xl border border-slate-200 shadow-2xl w-full max-w-sm overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-5 py-3.5 bg-slate-900 text-white">
+              <h2 id="dashboard-lock-title" className="text-sm font-bold tracking-wide">
+                Dashboard Access
+              </h2>
+              <button
+                type="button"
+                onClick={handleClosePasswordModal}
+                aria-label="Close"
+                className="w-7 h-7 inline-flex items-center justify-center rounded-full hover:bg-slate-700 text-white text-lg font-bold leading-none cursor-pointer"
+              >
+                &times;
+              </button>
+            </div>
+            <div className="p-5 space-y-3.5">
+              <p className="text-xs text-slate-600">
+                Enter Dashboard password to view records &amp; analytics.
+              </p>
+              <div className="relative">
+                <input
+                  type={showDashboardPassword ? "text" : "password"}
+                  autoFocus
+                  value={dashboardPasswordInput}
+                  onChange={(e) => {
+                    setDashboardPasswordInput(e.target.value);
+                    if (dashboardPasswordError) setDashboardPasswordError("");
+                  }}
+                  placeholder="Enter password"
+                  className="w-full text-sm border border-slate-300 rounded-md px-3 py-2 pr-14 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-300"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowDashboardPassword((v) => !v)}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+                >
+                  {showDashboardPassword ? "Hide" : "Show"}
+                </button>
+              </div>
+              {dashboardPasswordError && (
+                <div className="text-[11px] font-bold text-rose-600">
+                  {dashboardPasswordError}
+                </div>
+              )}
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={handleClosePasswordModal}
+                  className="text-xs font-semibold px-3.5 py-2 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="text-xs font-bold px-4 py-2 rounded-md bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+                >
+                  Unlock
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
       {/* Modern Top Action Bar (hidden when printing) */}
       <header className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 bg-slate-900 text-white shadow-md print:hidden">
         <div className="flex items-center gap-2.5">
@@ -2208,6 +2500,14 @@ export default function App() {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            className="text-xs font-semibold px-3 py-1.5 rounded-md border border-cyan-500/60 bg-cyan-600/20 hover:bg-cyan-600 text-cyan-200 hover:text-white cursor-pointer transition-colors"
+            onClick={handleOpenDashboardClick}
+            title="Open Quality Inspection Dashboard"
+          >
+            Dashboard
+          </button>
           <button
             type="button"
             className="text-xs font-semibold px-2.5 py-1.5 rounded-md border border-slate-700 bg-transparent hover:bg-slate-800 text-slate-200 cursor-pointer transition-colors disabled:opacity-50"
@@ -2343,7 +2643,7 @@ export default function App() {
       )}
 
       {/* Dedicated Multi-Page Print Layout (Header + Footer + Page No on EVERY page) */}
-      <PrintView form={form} />
+      <PrintView form={printOverrideForm || form} />
 
       {/* Full-Width Sheet Container (screen only) */}
       <main className="flex-1 w-full p-2 sm:p-3 overflow-x-auto [-webkit-overflow-scrolling:touch] print:hidden">
@@ -2390,8 +2690,8 @@ export default function App() {
                 </td>
 
                 <td rowSpan={3} className={`${cellBorder} text-center font-bold px-1 py-1 bg-slate-50/70 print:bg-white`}>
-                  <label htmlFor="reportDate" className="block text-[11px] font-bold mb-1 print:text-[10px]">
-                    Date:
+                  <label htmlFor="reportDate" className="block text-[10px] leading-tight font-bold mb-1 print:text-[9px]">
+                    Approval Date:
                   </label>
                   <input
                     type="date"
@@ -2420,17 +2720,24 @@ export default function App() {
                       : ""
                   }`}
                 >
-                  <label className="inline-flex items-center justify-center gap-1 cursor-pointer select-none w-full h-full">
+                  <label
+                    className={`inline-flex items-center justify-center gap-1 select-none w-full h-full ${
+                      isProcessLocked ? "cursor-not-allowed" : "cursor-pointer"
+                    }`}
+                    title={isProcessLocked ? "Process is already selected and locked for this form" : undefined}
+                  >
                     <input
                       type="checkbox"
-                      className="w-3.5 h-3.5 accent-blue-600 cursor-pointer print:hidden"
+                      disabled={isProcessLocked}
+                      className="w-3.5 h-3.5 accent-blue-600 cursor-pointer disabled:cursor-not-allowed print:hidden"
                       checked={form.processType === "Initial supply"}
-                      onChange={() =>
+                      onChange={() => {
+                        if (isProcessLocked) return;
                         updateField(
                           "processType",
                           form.processType === "Initial supply" ? "" : "Initial supply"
-                        )
-                      }
+                        );
+                      }}
                     />
                     <span>Initial supply</span>
                   </label>
@@ -2453,17 +2760,24 @@ export default function App() {
                       : ""
                   }`}
                 >
-                  <label className="inline-flex items-center justify-center gap-1 cursor-pointer select-none w-full h-full">
+                  <label
+                    className={`inline-flex items-center justify-center gap-1 select-none w-full h-full ${
+                      isProcessLocked ? "cursor-not-allowed" : "cursor-pointer"
+                    }`}
+                    title={isProcessLocked ? "Process is already selected and locked for this form" : undefined}
+                  >
                     <input
                       type="checkbox"
-                      className="w-3.5 h-3.5 accent-blue-600 cursor-pointer print:hidden"
+                      disabled={isProcessLocked}
+                      className="w-3.5 h-3.5 accent-blue-600 cursor-pointer disabled:cursor-not-allowed print:hidden"
                       checked={form.processType === "Production"}
-                      onChange={() =>
+                      onChange={() => {
+                        if (isProcessLocked) return;
                         updateField(
                           "processType",
                           form.processType === "Production" ? "" : "Production"
-                        )
-                      }
+                        );
+                      }}
                     />
                     <span>Production</span>
                   </label>
@@ -2828,7 +3142,7 @@ export default function App() {
                 </th>
                 <th colSpan={5} className={`${headerShaded} text-center font-bold text-[10.5px] leading-[1.15] px-1 py-1 relative overflow-visible`}>
                   <div ref={staBoxRef} className="relative flex flex-col items-center gap-1">
-                    <span>Setting Approval (BY Q.A. Insp.)</span>
+                    <span>Setting Approval</span>
                     <div className="flex items-center justify-center gap-1 print:hidden">
                       <span className="text-[9px] font-bold text-amber-900 whitespace-nowrap">
                         STA:
@@ -2916,7 +3230,7 @@ export default function App() {
                   </div>
                 </th>
                 <th colSpan={7} className={`${headerShaded} text-center font-bold text-[10.5px] leading-[1.15] px-1 py-1`}>
-                  Inspection (BY Operator)
+                  Inspection
                 </th>
                 <th rowSpan={3} className={`${headerShaded} text-center font-bold text-[10.5px] leading-[1.15] px-1 py-1`}>
                   REMARKS
@@ -3448,11 +3762,20 @@ export default function App() {
                 <td colSpan={19} className={`${cellBorder} bg-white`}>
                   <div className="flex flex-col divide-y divide-slate-200">
                     <div className="flex items-center justify-between px-2 py-1 bg-slate-100 border-b border-slate-300">
-                      <span className="font-bold text-[11px] text-slate-800">
-                        Setting History
-                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-[11px] text-slate-800">
+                          Setting History
+                        </span>
+                        {isSettingApprovalOk && (
+                          <span className="text-[9.5px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
+                            Locked (Approved)
+                          </span>
+                        )}
+                      </div>
                       <span className="text-[10px] text-slate-500">
-                        Select OK to approve, or Not OK to add remarks and unlock next setting (max 5)
+                        {isSettingApprovalOk
+                          ? "Setting is approved OK and permanently locked"
+                          : "Select OK to approve, or Not OK to add remarks and unlock next setting (max 5)"}
                       </span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 divide-y sm:divide-y-0 sm:divide-x divide-slate-300">
@@ -3480,19 +3803,29 @@ export default function App() {
                                 {SETTING_ORDINALS[idx]} Setting
                               </span>
                               <div className="flex items-center gap-2.5">
-                                <label className="inline-flex items-center gap-1 cursor-pointer select-none text-[10.5px] font-bold text-emerald-800">
+                                <label
+                                  className={`inline-flex items-center gap-1 select-none text-[10.5px] font-bold text-emerald-800 ${
+                                    isSettingApprovalOk ? "cursor-not-allowed" : "cursor-pointer"
+                                  }`}
+                                >
                                   <input
                                     type="checkbox"
-                                    className="w-3.5 h-3.5 accent-emerald-600 cursor-pointer"
+                                    disabled={isSettingApprovalOk}
+                                    className="w-3.5 h-3.5 accent-emerald-600 cursor-pointer disabled:cursor-not-allowed"
                                     checked={isOk}
                                     onChange={() => updateSettingHistoryStatus(idx, "OK")}
                                   />
                                   OK
                                 </label>
-                                <label className="inline-flex items-center gap-1 cursor-pointer select-none text-[10.5px] font-bold text-rose-700">
+                                <label
+                                  className={`inline-flex items-center gap-1 select-none text-[10.5px] font-bold text-rose-700 ${
+                                    isSettingApprovalOk ? "cursor-not-allowed opacity-60" : "cursor-pointer"
+                                  }`}
+                                >
                                   <input
                                     type="checkbox"
-                                    className="w-3.5 h-3.5 accent-rose-600 cursor-pointer"
+                                    disabled={isSettingApprovalOk}
+                                    className="w-3.5 h-3.5 accent-rose-600 cursor-pointer disabled:cursor-not-allowed"
                                     checked={isNotOk}
                                     onChange={() => updateSettingHistoryStatus(idx, "Not OK")}
                                   />
@@ -3508,7 +3841,13 @@ export default function App() {
                             {isNotOk && (
                               <input
                                 type="text"
-                                className="w-full text-[10.5px] border border-rose-300 rounded bg-white px-2 py-1 outline-none focus:border-rose-500 focus:ring-1 focus:ring-rose-300"
+                                readOnly={isSettingApprovalOk}
+                                disabled={isSettingApprovalOk}
+                                className={`w-full text-[10.5px] border border-rose-300 rounded px-2 py-1 outline-none ${
+                                  isSettingApprovalOk
+                                    ? "bg-slate-100 text-slate-600 cursor-not-allowed"
+                                    : "bg-white focus:border-rose-500 focus:ring-1 focus:ring-rose-300"
+                                }`}
                                 placeholder={`Enter remarks for ${SETTING_ORDINALS[idx]} setting (required)`}
                                 value={entry.remarks}
                                 onChange={(e) =>
