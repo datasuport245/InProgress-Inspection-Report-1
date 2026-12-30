@@ -358,11 +358,13 @@ export default function App() {
   const [showLotDropdown, setShowLotDropdown] = useState(false);
   const [showIrDropdown, setShowIrDropdown] = useState(false);
   const [showStaDropdown, setShowStaDropdown] = useState(false);
+  const [showYpDropdown, setShowYpDropdown] = useState(false);
 
   const gridBodyRef = useRef(null);
   const lotBoxRef = useRef(null);
   const irBoxRef = useRef(null);
   const staBoxRef = useRef(null);
+  const ypBoxRef = useRef(null);
   const rowsBackupRef = useRef(null);
 
   const showToast = (message, type = "info") => {
@@ -525,6 +527,9 @@ export default function App() {
                 issueNo: String(data?.issueNo ?? ""),
                 rmiNo: String(data?.rmiNo ?? ""),
                 lotNumber: String(data?.lotNumber ?? ""),
+                partNumber: String(data?.partNumber ?? ""),
+                partName: String(data?.partName ?? ""),
+                machineInfo: String(data?.machineInfo ?? ""),
               });
             }
           }
@@ -609,18 +614,23 @@ export default function App() {
       if (staBoxRef.current && !staBoxRef.current.contains(e.target)) {
         setShowStaDropdown(false);
       }
+      if (ypBoxRef.current && !ypBoxRef.current.contains(e.target)) {
+        setShowYpDropdown(false);
+      }
     };
     const handleKeyDown = (e) => {
       if (e.key === "Escape") {
         setShowLotDropdown(false);
         setShowIrDropdown(false);
         setShowStaDropdown(false);
+        setShowYpDropdown(false);
         const active = document.activeElement;
         if (
           active &&
           ((lotBoxRef.current && lotBoxRef.current.contains(active)) ||
             (irBoxRef.current && irBoxRef.current.contains(active)) ||
-            (staBoxRef.current && staBoxRef.current.contains(active)))
+            (staBoxRef.current && staBoxRef.current.contains(active)) ||
+            (ypBoxRef.current && ypBoxRef.current.contains(active)))
         ) {
           active.blur();
         }
@@ -751,9 +761,74 @@ export default function App() {
         entry.staNo.toUpperCase().includes(q) ||
         entry.issueNo.toUpperCase().includes(q) ||
         entry.rmiNo.toUpperCase().includes(q) ||
-        entry.lotNumber.toUpperCase().includes(q)
+        entry.lotNumber.toUpperCase().includes(q) ||
+        String(entry.partNumber ?? "").toUpperCase().includes(q) ||
+        String(entry.partName ?? "").toUpperCase().includes(q)
     );
   }, [form.settingApprovalNo, savedStaList]);
+
+  // Searchable YP Number suggestions (saved STA/Lot records first, then ISSUE DETAILS)
+  const filteredYpMatches = useMemo(() => {
+    const q = normalizeKey(form.partNumber);
+    const results = [];
+    const seen = new Set();
+
+    for (const s of savedStaList) {
+      const yp = String(s.partNumber ?? "").trim();
+      if (!yp) continue;
+      const matches =
+        !q ||
+        normalizeKey(yp).includes(q) ||
+        normalizeKey(s.partName).includes(q) ||
+        normalizeKey(s.staNo).includes(q) ||
+        normalizeKey(s.lotNumber).includes(q);
+      if (!matches) continue;
+      const key = `STA__${s.staNo}__${s.docId}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      results.push({
+        key,
+        kind: "saved",
+        docId: s.docId,
+        staNo: s.staNo,
+        lotNumber: s.lotNumber,
+        issueNo: s.issueNo,
+        rmiNo: s.rmiNo,
+        partNumber: yp,
+        partName: s.partName,
+        machineInfo: s.machineInfo || "",
+      });
+    }
+
+    for (const item of issueDetails) {
+      const yp = String(item["YP NO"] ?? "").trim();
+      if (!yp) continue;
+      const matches =
+        !q ||
+        normalizeKey(yp).includes(q) ||
+        normalizeKey(item["PART NAME"]).includes(q);
+      if (!matches) continue;
+      const lotNo = String(item["LOT NO"] ?? "").trim();
+      const issueNo = getIssueField(item, ["ISSUE NO.", "ISSUE NO"]);
+      const key = `ISSUE__${normalizeKey(yp)}__${normalizeKey(lotNo || issueNo || item.id)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      results.push({
+        key,
+        kind: "issue",
+        issue: item,
+        lotNumber: lotNo,
+        issueNo,
+        rmiNo: getIssueField(item, ["RMI NO", "RMI NO.", "RM NO"]),
+        partNumber: yp,
+        partName: String(item["PART NAME"] ?? "").trim(),
+        machineInfo: String(item["MACHINE NO"] ?? "").trim(),
+      });
+      if (results.length >= 40) break;
+    }
+
+    return results.slice(0, 40);
+  }, [form.partNumber, savedStaList, issueDetails]);
 
   const getNextStaNumber = useCallback(() => {
     const maxSta = savedStaList.reduce(
@@ -2215,6 +2290,7 @@ export default function App() {
     setShowLotDropdown(false);
     setShowStaDropdown(false);
     setShowIrDropdown(false);
+    setShowYpDropdown(false);
     setForm(createInitialState(""));
     showToast("Form cleared", "error");
   };
@@ -2807,18 +2883,98 @@ export default function App() {
                     />
                   </div>
                 </td>
-                <td colSpan={5} className={cellBorder}>
-                  <div className="flex items-center w-full h-full px-1.5 gap-1">
-                    <span className="font-bold text-[11px] whitespace-nowrap shrink-0 text-slate-800">
-                      YP Number:
-                    </span>
-                    <input
-                      type="text"
-                      className={`${baseInput} flex-1 min-w-0 font-bold`}
-                      placeholder="e.g. 99110-1038"
-                      value={form.partNumber}
-                      onChange={(e) => updateField("partNumber", e.target.value)}
-                    />
+                <td colSpan={5} className={`${cellBorder} relative overflow-visible`}>
+                  <div ref={ypBoxRef} className="relative w-full h-full">
+                    <div className="flex items-center w-full h-full px-1.5 gap-1 relative">
+                      <span className="font-bold text-[11px] whitespace-nowrap shrink-0 text-slate-800">
+                        YP Number:
+                      </span>
+                      <input
+                        type="text"
+                        className={`${baseInput} flex-1 min-w-0 font-bold ${
+                          form.partNumber ? "pr-5 print:pr-1" : ""
+                        }`}
+                        placeholder="Search YP (e.g. 99110-1038)"
+                        value={form.partNumber}
+                        onFocus={() => setShowYpDropdown(true)}
+                        onChange={(e) => {
+                          updateField("partNumber", e.target.value);
+                          setShowYpDropdown(true);
+                        }}
+                        aria-label="Search and select YP Number"
+                        autoComplete="off"
+                      />
+                      {form.partNumber && (
+                        <button
+                          type="button"
+                          onClick={handleClearFormByLot}
+                          title="Clear YP Number & reset whole form"
+                          aria-label="Clear YP Number and reset form"
+                          className="absolute right-1 top-1/2 -translate-y-1/2 w-4 h-4 inline-flex items-center justify-center rounded-full bg-slate-200 hover:bg-rose-600 text-slate-700 hover:text-white text-[10px] font-bold leading-none cursor-pointer transition-colors print:hidden"
+                        >
+                          &times;
+                        </button>
+                      )}
+                    </div>
+
+                    {showYpDropdown && (
+                      <div className="absolute left-0 top-full mt-0.5 w-[340px] max-h-64 overflow-y-auto bg-white border border-slate-300 rounded-md shadow-xl z-40 print:hidden">
+                        <div className="sticky top-0 bg-slate-100 px-2.5 py-1 text-[10px] font-bold text-slate-600 border-b border-slate-200 flex justify-between">
+                          <span>Search by YP Number</span>
+                          <span>{filteredYpMatches.length} shown</span>
+                        </div>
+                        {filteredYpMatches.length === 0 ? (
+                          <div className="px-3 py-3 text-[11px] text-slate-500 text-center">
+                            {dbLoading ? "Loading..." : "No matching YP Number found"}
+                          </div>
+                        ) : (
+                          filteredYpMatches.map((m) => (
+                            <button
+                              key={m.key}
+                              type="button"
+                              onClick={async () => {
+                                setShowYpDropdown(false);
+                                if (m.kind === "saved") {
+                                  await handleLoadReport(m.docId, {
+                                    clearOperatorInspection: true,
+                                  });
+                                  showToast(
+                                    `Loaded YP ${m.partNumber} (${m.staNo}${m.lotNumber ? ` / ${m.lotNumber}` : ""})`,
+                                    "success"
+                                  );
+                                } else {
+                                  await handleSelectLot(m.issue);
+                                }
+                              }}
+                              className="w-full text-left px-2.5 py-1.5 hover:bg-blue-50 border-b border-slate-100 last:border-b-0 cursor-pointer transition-colors"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[11px] font-extrabold text-blue-800">
+                                  {m.partNumber}
+                                </span>
+                                <div className="flex items-center gap-1">
+                                  {m.staNo && (
+                                    <span className="text-[9px] font-bold px-1.5 py-[1px] rounded bg-amber-100 text-amber-900 border border-amber-300">
+                                      {m.staNo}
+                                    </span>
+                                  )}
+                                  {m.lotNumber && (
+                                    <span className="text-[9px] font-semibold px-1.5 py-[1px] rounded bg-slate-100 text-slate-700">
+                                      {m.lotNumber}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                              <div className="text-[10px] text-slate-600 truncate">
+                                {m.partName || "—"}
+                                {m.issueNo ? ` \u2022 Issue: ${m.issueNo}` : ""}
+                                {m.machineInfo ? ` \u2022 ${m.machineInfo}` : ""}
+                              </div>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    )}
                   </div>
                 </td>
                 <td colSpan={6} className={cellBorder}>
@@ -3220,6 +3376,7 @@ export default function App() {
                                 )}
                               </div>
                               <div className="text-[9.5px] text-slate-600 truncate">
+                                {entry.partNumber ? `YP: ${entry.partNumber} \u2022 ` : ""}
                                 Issue: {entry.issueNo || "—"} &bull; RMI: {entry.rmiNo || "—"}
                               </div>
                             </button>
