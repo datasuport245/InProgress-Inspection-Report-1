@@ -99,7 +99,7 @@ export default function PrintView({ form }) {
                   FREQ.
                 </td>
                 <td rowSpan={3} className={`${cell} text-center font-bold px-1 py-0.5`}>
-                  <div className="text-[9.5px] font-bold mb-0.5">Date:</div>
+                  <div className="text-[8.5px] leading-tight font-bold mb-0.5">Approval Date:</div>
                   <div className="text-[9px] font-semibold whitespace-nowrap">
                     {formatDatePrint(form.reportDate)}
                   </div>
@@ -247,11 +247,11 @@ export default function PrintView({ form }) {
                   FREQUENCY
                 </th>
                 <th colSpan={5} className={`${shaded} text-center font-bold text-[9.5px]`}>
-                  Setting Approval (BY Q.A. Insp.)
+                  Setting Approval
                   {form.settingApprovalNo ? ` (${form.settingApprovalNo})` : ""}
                 </th>
                 <th colSpan={7} className={`${shaded} text-center font-bold text-[9.5px]`}>
-                  Inspection (BY Operator)
+                  Inspection
                 </th>
                 <th rowSpan={3} className={`${shaded} text-center font-bold text-[9.5px]`}>
                   REMARKS
@@ -271,7 +271,7 @@ export default function PrintView({ form }) {
                   <div className="flex items-center justify-center gap-2">
                     <span>Inspection Time</span>
                     <span className="text-[8px] font-semibold">
-                      ({formatDatePrint(form.reportDate || new Date().toISOString().slice(0, 10))})
+                      ({formatDatePrint(new Date().toISOString().slice(0, 10))})
                     </span>
                   </div>
                 </th>
