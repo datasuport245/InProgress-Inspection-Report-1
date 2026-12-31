@@ -293,6 +293,7 @@ export default function Dashboard({
   const [operationFilter, setOperationFilter] = useState("ALL");
   const [processFilter, setProcessFilter] = useState("ALL");
   const [change4MFilter, setChange4MFilter] = useState("ALL");
+  const [showOnlyIssues, setShowOnlyIssues] = useState(false);
   const [selectedRecord, setSelectedRecord] = useState(null);
   const [showActiveLotsModal, setShowActiveLotsModal] = useState(false);
   const [activeLotQuery, setActiveLotQuery] = useState("");
@@ -673,6 +674,12 @@ export default function Dashboard({
       if (change4MFilter !== "ALL" && !r.forumChangeCodes.includes(change4MFilter)) {
         return false;
       }
+      if (
+        showOnlyIssues &&
+        !(r.outOfSpecCount > 0 || r.notOkCount > 0 || r.displayStatus === "NOT OK")
+      ) {
+        return false;
+      }
       if (q) {
         const hay = [
           r.docId,
@@ -707,6 +714,7 @@ export default function Dashboard({
     operationFilter,
     processFilter,
     change4MFilter,
+    showOnlyIssues,
   ]);
 
   // Setting History shows ONE unique row per STA No. (or Lot No. if STA is missing)
@@ -879,18 +887,51 @@ export default function Dashboard({
     let totalMissingJudge = 0;
     let total4MReports = 0;
     let totalOutOfSpec = 0;
+    let issueReportsCount = 0;
+    let allOkReportsCount = 0;
+    const problemPartMap = {};
 
     for (const r of filteredRecords) {
       if (r.effectiveDate === todayIso) todayCount++;
       if (r.lotNumber) lotSet.add(String(r.lotNumber).toUpperCase());
+      const hasIssue =
+        r.outOfSpecCount > 0 || r.notOkCount > 0 || r.displayStatus === "NOT OK";
+      if (hasIssue) {
+        issueReportsCount++;
+      } else if (r.okCount > 0 || r.displayStatus === "SETTING OK" || r.displayStatus === "COMPLETED") {
+        allOkReportsCount++;
+      }
+
       if (r.machineInfo) {
         const m = String(r.machineInfo).trim();
         machineSet.add(m);
-        if (!machineMap[m]) machineMap[m] = { reports: 0, good: 0, rejected: 0, stoppages: 0 };
+        if (!machineMap[m]) {
+          machineMap[m] = { reports: 0, good: 0, rejected: 0, stoppages: 0, oos: 0, notOk: 0 };
+        }
         machineMap[m].reports += 1;
         machineMap[m].good += r.goodQtyNum;
         machineMap[m].rejected += r.rejectedQtyNum;
         machineMap[m].stoppages += r.stoppageCodes.length;
+        machineMap[m].oos += r.outOfSpecCount;
+        machineMap[m].notOk += r.notOkCount;
+      }
+
+      const partKey = String(r.partNumber || "").trim();
+      if (partKey && (r.rejectedQtyNum > 0 || r.outOfSpecCount > 0 || r.notOkCount > 0)) {
+        if (!problemPartMap[partKey]) {
+          problemPartMap[partKey] = {
+            partNumber: partKey,
+            partName: r.partName || "",
+            rejected: 0,
+            oos: 0,
+            notOk: 0,
+            reports: 0,
+          };
+        }
+        problemPartMap[partKey].rejected += r.rejectedQtyNum;
+        problemPartMap[partKey].oos += r.outOfSpecCount;
+        problemPartMap[partKey].notOk += r.notOkCount;
+        problemPartMap[partKey].reports += 1;
       }
 
       if (r.settingStatus === "SETTING OK") settingOk++;
@@ -933,6 +974,18 @@ export default function Dashboard({
       .slice(-14);
 
     const machineSeries = Object.entries(machineMap).sort((a, b) => b[1].reports - a[1].reports);
+    const topProblemMachines = Object.entries(machineMap)
+      .filter(([, m]) => m.rejected > 0 || m.oos > 0 || m.notOk > 0)
+      .map(([machine, m]) => ({
+        machine,
+        ...m,
+        score: m.rejected + m.oos * 10 + m.notOk * 10,
+      }))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 5);
+    const topProblemParts = Object.values(problemPartMap)
+      .sort((a, b) => b.rejected + b.oos * 10 + b.notOk * 10 - (a.rejected + a.oos * 10 + a.notOk * 10))
+      .slice(0, 5);
     const inspectorSeries = Object.entries(inspectorMap).sort((a, b) => b[1] - a[1]);
 
     return {
@@ -941,6 +994,8 @@ export default function Dashboard({
       settingOk,
       settingNotOk,
       settingPending,
+      issueReportsCount,
+      allOkReportsCount,
       activeLots: lotSet.size,
       activeMachines: machineSet.size,
       totalGood,
@@ -955,6 +1010,8 @@ export default function Dashboard({
       totalOutOfSpec,
       dailySeries,
       machineSeries,
+      topProblemMachines,
+      topProblemParts,
       stoppageMap,
       forum4MMap,
       inspectorSeries,
@@ -972,37 +1029,45 @@ export default function Dashboard({
     setOperationFilter("ALL");
     setProcessFilter("ALL");
     setChange4MFilter("ALL");
+    setShowOnlyIssues(false);
   };
 
   const handleExportExcel = () => {
-    const exportRows = filteredRecords.map((r) => ({
-      Date: formatDateShort(r.effectiveDate),
-      Status: r.displayStatus,
-      "STA No.": r.settingApprovalNo || "",
-      "Lot No.": r.lotNumber || "",
-      "Inspection No.": r.inspectionReportNo || "",
-      "Issue No.": r.issueNo || "",
-      "RMI No.": r.rmiNo || "",
-      "YP Number": r.partNumber || "",
-      "Part Name": r.partName || "",
-      Machine: r.machineInfo || "",
-      Operation: r.operationName || "",
-      Process: r.processType || "",
-      "Setting Status": r.settingStatus,
-      "Setting Timestamp": r.settingTimestamp || "",
-      "Q.A. Inspectors": r.inspectors.join(", "),
-      "Spec Rows": r.filledSpecRows,
-      "Good Qty": r.qtyGood || "",
-      "Rejected Qty": r.qtyRejected || "",
-      "Production Qty": r.productionQty || "",
-      "Balance Qty": r.balanceQty || "",
-      "OK Judgements": r.okCount,
-      "Not OK Judgements": r.notOkCount,
-      "Missing Judgements": r.missingCount,
-      "Out of Spec Cells": r.outOfSpecCount,
-      "Stoppage Codes": r.stoppageCodes.map((c) => STOPPAGE_LABELS[c] || c).join("; "),
-      "4M Changes": r.forumChangeCodes.map((c) => FORUM_4M_LABELS[c] || c).join("; "),
-    }));
+    const exportRows = filteredRecords.map((r) => {
+      const hasIssue =
+        r.outOfSpecCount > 0 || r.notOkCount > 0 || r.displayStatus === "NOT OK";
+      return {
+        Date: formatDateShort(r.effectiveDate),
+        Status: r.displayStatus,
+        "Issue Flag": hasIssue ? "ISSUE" : "OK",
+        "STA No.": r.settingApprovalNo || "",
+        "Lot No.": r.lotNumber || "",
+        "Inspection No.": r.inspectionReportNo || "",
+        "Issue No.": r.issueNo || "",
+        "RMI No.": r.rmiNo || "",
+        "YP Number": r.partNumber || "",
+        "Part Name": r.partName || "",
+        Machine: r.machineInfo || "",
+        Operation: r.operationName || "",
+        Process: r.processType || "",
+        "Setting Status": r.settingStatus,
+        "Setting Timestamp": r.settingTimestamp || "",
+        "Q.A. Inspectors": r.inspectors.join(", "),
+        "Spec Rows": r.filledSpecRows,
+        "Good Qty": r.qtyGood || "",
+        "Rejected Qty": r.qtyRejected || "",
+        "Production Qty": r.productionQty || "",
+        "Balance Qty": r.balanceQty || "",
+        "OK Judgements": r.okCount,
+        "Not OK Judgements": r.notOkCount,
+        "Missing Judgements": r.missingCount,
+        "Out of Spec Cells": r.outOfSpecCount,
+        "Stoppage Codes": r.stoppageCodes.map((c) => STOPPAGE_LABELS[c] || c).join("; "),
+        "4M Changes": r.forumChangeCodes.map((c) => FORUM_4M_LABELS[c] || c).join("; "),
+        "Created At": r.createdAt ? formatIsoDateTime(r.createdAt) : "",
+        "Updated At": r.updatedAt ? formatIsoDateTime(r.updatedAt) : "",
+      };
+    });
 
     const ws = XLSX.utils.json_to_sheet(exportRows);
     const wb = XLSX.utils.book_new();
@@ -1173,6 +1238,23 @@ export default function Dashboard({
             </div>
             <button
               type="button"
+              onClick={() => setShowOnlyIssues((prev) => !prev)}
+              className={`text-[11px] font-bold px-2.5 py-1 rounded-md border cursor-pointer transition-colors whitespace-nowrap ${
+                showOnlyIssues
+                  ? "bg-rose-600 border-rose-600 text-white shadow-sm"
+                  : "bg-rose-50 border-rose-300 text-rose-800 hover:bg-rose-100"
+              }`}
+              title="Filter to show only reports with Out-of-Spec cells or Not OK status"
+            >
+              {showOnlyIssues ? "\u2713 Issues Only" : "Show Only Issues"}
+              {!showOnlyIssues && stats.issueReportsCount > 0 && (
+                <span className="ml-1.5 px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[9.5px] font-extrabold tabular-nums">
+                  {stats.issueReportsCount}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
               onClick={resetFilters}
               className="text-[11px] font-bold px-2.5 py-1 rounded-md border border-slate-300 text-slate-600 hover:bg-slate-100 cursor-pointer"
             >
@@ -1277,8 +1359,8 @@ export default function Dashboard({
         {/* TAB 1: OVERVIEW */}
         {activeTab === "overview" && (
           <div className="space-y-4">
-            {/* Dynamic KPI Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            {/* Quality Head KPI Summary Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
               {[
                 {
                   label: "Total Records",
@@ -1291,7 +1373,7 @@ export default function Dashboard({
                 {
                   label: "Active Lots",
                   value: activeLotsList.length,
-                  sub: "Click to check remaining qty \u2192",
+                  sub: "Check remaining qty \u2192",
                   accent: "from-blue-600 to-indigo-600",
                   tint: "bg-indigo-50 text-indigo-700",
                   icon: "\u25C9",
@@ -1299,6 +1381,39 @@ export default function Dashboard({
                     setActiveLotQuery("");
                     setShowActiveLotsModal(true);
                   },
+                },
+                {
+                  label: "Issues / Out-of-Spec",
+                  value: stats.issueReportsCount,
+                  sub: `${stats.totalOutOfSpec} OOS \u2022 ${stats.totalNotOkJudge} Not OK`,
+                  accent: "from-orange-500 to-rose-600",
+                  tint: "bg-rose-50 text-rose-700",
+                  icon: "\u26A0",
+                  onClick: () => setShowOnlyIssues((prev) => !prev),
+                },
+                {
+                  label: "All OK Reports",
+                  value: stats.allOkReportsCount,
+                  sub: `${stats.passRate}% judgement pass`,
+                  accent: "from-emerald-600 to-teal-500",
+                  tint: "bg-emerald-50 text-emerald-700",
+                  icon: "\u2713",
+                },
+                {
+                  label: "Total Good Qty",
+                  value: stats.totalGood.toLocaleString("en-IN"),
+                  sub: `Prod: ${stats.totalProd.toLocaleString("en-IN")}`,
+                  accent: "from-emerald-500 to-green-600",
+                  tint: "bg-green-50 text-green-700",
+                  icon: "\u25B2",
+                },
+                {
+                  label: "Rejected Qty",
+                  value: stats.totalRejected.toLocaleString("en-IN"),
+                  sub: `Rejection Rate: ${stats.rejectionRate}%`,
+                  accent: "from-rose-600 to-red-700",
+                  tint: "bg-red-50 text-red-700",
+                  icon: "\u25BC",
                 },
               ].map((card) => (
                 <div
@@ -1357,67 +1472,208 @@ export default function Dashboard({
                 <table className="w-full text-left text-[11px]">
                   <thead className="bg-slate-50 border-b border-slate-200 text-slate-600">
                     <tr>
-                      <th className="px-3 py-2 font-bold">Date</th>
+                      <th className="px-3 py-2 font-bold">Date / Updated</th>
                       <th className="px-3 py-2 font-bold">STA / Lot / IR</th>
                       <th className="px-3 py-2 font-bold">Issue / RMI</th>
                       <th className="px-3 py-2 font-bold">YP &amp; Part</th>
+                      <th className="px-3 py-2 font-bold">Quality Flags</th>
                       <th className="px-3 py-2 font-bold">Status</th>
                       <th className="px-3 py-2 font-bold text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {filteredRecords.slice(0, 6).map((r) => (
-                      <tr key={r.docId} className="hover:bg-slate-50">
-                        <td className="px-3 py-2 whitespace-nowrap">{formatDateShort(r.effectiveDate)}</td>
-                        <td className="px-3 py-2">
-                          <div className="flex flex-wrap gap-1">
-                            {r.settingApprovalNo && (
-                              <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-bold text-[10px]">
-                                {r.settingApprovalNo}
-                              </span>
-                            )}
-                            {r.lotNumber && (
-                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 font-bold text-[10px]">
-                                {r.lotNumber}
-                              </span>
-                            )}
-                            {r.inspectionReportNo && (
-                              <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-900 font-bold text-[10px]">
-                                {r.inspectionReportNo}
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="px-3 py-2 whitespace-nowrap">
-                          {r.issueNo || "—"} / {r.rmiNo || "—"}
-                        </td>
-                        <td className="px-3 py-2">
-                          <div className="font-bold text-slate-900">{r.partNumber || "—"}</div>
-                          <div className="text-[10px] text-slate-500 truncate max-w-[200px]">
-                            {r.partName || "—"}
-                          </div>
-                        </td>
-                        <td className="px-3 py-2"><StatusBadge status={r.displayStatus} /></td>
-                        <td className="px-3 py-2 text-right whitespace-nowrap space-x-1">
-                          <button
-                            type="button"
-                            onClick={() => setSelectedRecord(r)}
-                            className="text-[10.5px] font-bold px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 cursor-pointer"
-                          >
-                            View
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleOpenInForm(r)}
-                            className="text-[10.5px] font-bold px-2 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
-                          >
-                            Open
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
+                    {filteredRecords.slice(0, 8).map((r) => {
+                      const hasIssue =
+                        r.outOfSpecCount > 0 ||
+                        r.notOkCount > 0 ||
+                        r.displayStatus === "NOT OK";
+                      return (
+                        <tr
+                          key={r.docId}
+                          className={
+                            hasIssue
+                              ? "bg-rose-50/40 hover:bg-rose-50/80"
+                              : "hover:bg-slate-50"
+                          }
+                        >
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            <div className="font-semibold text-slate-900">
+                              {formatDateShort(r.effectiveDate)}
+                            </div>
+                            <div className="text-[9.5px] text-slate-500 tabular-nums">
+                              {r.updatedAt
+                                ? `Upd: ${formatIsoDateTime(r.updatedAt)}`
+                                : r.createdAt
+                                ? `New: ${formatIsoDateTime(r.createdAt)}`
+                                : "—"}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2">
+                            <div className="flex flex-wrap gap-1">
+                              {r.settingApprovalNo && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-bold text-[10px]">
+                                  {r.settingApprovalNo}
+                                </span>
+                              )}
+                              {r.lotNumber && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-800 font-bold text-[10px]">
+                                  {r.lotNumber}
+                                </span>
+                              )}
+                              {r.inspectionReportNo && (
+                                <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-900 font-bold text-[10px]">
+                                  {r.inspectionReportNo}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            {r.issueNo || "—"} / {r.rmiNo || "—"}
+                          </td>
+                          <td className="px-3 py-2">
+                            <div className="font-bold text-slate-900">{r.partNumber || "—"}</div>
+                            <div className="text-[10px] text-slate-500 truncate max-w-[200px]">
+                              {r.partName || "—"}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2">
+                            <div className="flex flex-wrap gap-1">
+                              {r.outOfSpecCount > 0 && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-orange-100 text-orange-900 border border-orange-300 font-bold text-[9.5px] whitespace-nowrap">
+                                  OOS: {r.outOfSpecCount}
+                                </span>
+                              )}
+                              {r.notOkCount > 0 && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-rose-100 text-rose-800 border border-rose-300 font-bold text-[9.5px] whitespace-nowrap">
+                                  Not OK: {r.notOkCount}
+                                </span>
+                              )}
+                              {!hasIssue && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-[9.5px] whitespace-nowrap">
+                                  All OK
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2"><StatusBadge status={r.displayStatus} /></td>
+                          <td className="px-3 py-2 text-right whitespace-nowrap space-x-1">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedRecord(r)}
+                              className="text-[10.5px] font-bold px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 cursor-pointer"
+                            >
+                              View
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenInForm(r)}
+                              className="text-[10.5px] font-bold px-2 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white cursor-pointer"
+                            >
+                              Open
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
+              </div>
+            </div>
+
+            {/* Quality Head Insights: Stoppage Reasons + Top Problem Machines / Parts */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              {/* Machine Stoppage Breakdown */}
+              <div className="bg-white border border-slate-200 rounded-lg shadow-sm p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide">
+                    Machine Stoppage Reasons
+                  </h3>
+                  <span className="text-[10px] font-semibold text-slate-500">
+                    Total:{" "}
+                    {Object.values(stats.stoppageMap).reduce((sum, n) => sum + n, 0)}
+                  </span>
+                </div>
+                <div className="space-y-2.5">
+                  {Object.entries(STOPPAGE_LABELS).map(([code, label]) => {
+                    const maxStop = Math.max(1, ...Object.values(stats.stoppageMap));
+                    return (
+                      <BarRow
+                        key={code}
+                        label={label}
+                        value={stats.stoppageMap[code] || 0}
+                        max={maxStop}
+                        colorClass="bg-amber-500"
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Top Problem Machines & Parts */}
+              <div className="bg-white border border-slate-200 rounded-lg shadow-sm p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-extrabold text-slate-800 uppercase tracking-wide">
+                    Top Machines &amp; Parts With Issues
+                  </h3>
+                  <span className="text-[10px] font-semibold text-rose-600">
+                    Click machine to filter
+                  </span>
+                </div>
+                {stats.topProblemMachines.length === 0 &&
+                stats.topProblemParts.length === 0 ? (
+                  <div className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-md px-3 py-4 text-center font-semibold">
+                    No rejections or out-of-spec issues in the selected range.
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div className="space-y-2">
+                      <div className="text-[10px] font-extrabold text-slate-500 uppercase">
+                        Machines
+                      </div>
+                      {stats.topProblemMachines.map((m) => (
+                        <button
+                          key={m.machine}
+                          type="button"
+                          onClick={() => setMachineFilter(m.machine)}
+                          className="w-full text-left px-2.5 py-1.5 rounded-md border border-slate-200 hover:border-rose-300 hover:bg-rose-50/50 cursor-pointer transition-colors"
+                        >
+                          <div className="flex items-center justify-between text-[11px] font-bold text-slate-900">
+                            <span>{m.machine}</span>
+                            <span className="text-rose-700 tabular-nums">
+                              Rej: {m.rejected}
+                            </span>
+                          </div>
+                          <div className="text-[9.5px] text-slate-500">
+                            OOS: {m.oos} &bull; Not OK: {m.notOk} &bull; Reports: {m.reports}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                    <div className="space-y-2">
+                      <div className="text-[10px] font-extrabold text-slate-500 uppercase">
+                        Parts (YP No.)
+                      </div>
+                      {stats.topProblemParts.map((p) => (
+                        <button
+                          key={p.partNumber}
+                          type="button"
+                          onClick={() => setSearch(p.partNumber)}
+                          className="w-full text-left px-2.5 py-1.5 rounded-md border border-slate-200 hover:border-orange-300 hover:bg-orange-50/50 cursor-pointer transition-colors"
+                        >
+                          <div className="flex items-center justify-between text-[11px] font-bold text-slate-900">
+                            <span className="truncate">{p.partNumber}</span>
+                            <span className="text-orange-700 tabular-nums shrink-0 ml-1">
+                              Rej: {p.rejected}
+                            </span>
+                          </div>
+                          <div className="text-[9.5px] text-slate-500 truncate">
+                            OOS: {p.oos} &bull; Not OK: {p.notOk} &bull; {p.partName}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           </div>
