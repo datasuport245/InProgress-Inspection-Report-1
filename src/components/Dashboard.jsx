@@ -1086,12 +1086,35 @@ export default function Dashboard({
   const maxStoppage = Math.max(1, ...Object.values(stats.stoppageMap));
   const max4M = Math.max(1, ...Object.values(stats.forum4MMap));
 
+  const tabIcons = {
+    overview: "\u2302",
+    records: "\u25A4",
+    settings: "\u25F7",
+    inspections: "\u2713",
+    tracking: "\u25CE",
+    analytics: "\u25D4",
+  };
+
+  const hourNow = new Date().getHours();
+  const greeting =
+    hourNow < 12 ? "Good Morning" : hourNow < 17 ? "Good Afternoon" : "Good Evening";
+  const todayReadable = new Date().toLocaleDateString("en-IN", {
+    weekday: "short",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
+  const okHealthPct =
+    stats.totalRecords > 0
+      ? Math.round((stats.allOkReportsCount / stats.totalRecords) * 100)
+      : 100;
+
   return (
-    <div className="min-h-screen w-full flex flex-col bg-gradient-to-br from-slate-100 via-slate-50 to-indigo-50/70 print:hidden">
+    <div className="min-h-screen w-full flex flex-col bg-gradient-to-br from-slate-100 via-indigo-50/40 to-sky-50/60 print:hidden">
       {/* Command Center Navbar */}
-      <header className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 px-5 py-3 bg-gradient-to-r from-slate-950 via-indigo-950 to-slate-900 text-white shadow-lg border-b border-white/10">
+      <header className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 px-5 py-3 bg-gradient-to-r from-slate-950 via-indigo-950 to-slate-900 text-white shadow-xl border-b border-indigo-400/20">
         <div className="flex items-center gap-3">
-          <span className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 text-xs font-black tracking-tight shadow-md ring-1 ring-white/20">
+          <span className="inline-flex items-center justify-center w-9 h-9 rounded-xl bg-gradient-to-br from-cyan-400 via-blue-500 to-indigo-600 text-xs font-black tracking-tight shadow-lg shadow-blue-500/30 ring-1 ring-white/25">
             YU
           </span>
           <div>
@@ -1125,23 +1148,23 @@ export default function Dashboard({
             type="button"
             onClick={handleExportExcel}
             disabled={filteredRecords.length === 0}
-            className="text-xs font-bold px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white shadow-sm cursor-pointer disabled:opacity-50 transition-all"
+            className="text-xs font-bold px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white shadow-md shadow-emerald-900/30 cursor-pointer disabled:opacity-50 transition-all"
           >
             Export Excel
           </button>
           <button
             type="button"
             onClick={onBackToForm}
-            className="text-xs font-bold px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white shadow-sm cursor-pointer transition-all"
+            className="text-xs font-bold px-3.5 py-1.5 rounded-lg bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white shadow-md shadow-indigo-900/30 cursor-pointer transition-all"
           >
             &larr; Back to Form
           </button>
         </div>
       </header>
 
-      {/* Modern Floating Pill Tabs */}
+      {/* Modern Floating Pill Tabs with Icons */}
       <nav className="px-4 pt-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-2xl bg-white/90 backdrop-blur border border-slate-200/80 shadow-sm max-w-full overflow-x-auto">
+        <div className="inline-flex flex-wrap items-center gap-1 p-1.5 rounded-2xl bg-white/95 backdrop-blur border border-slate-200/80 shadow-sm max-w-full overflow-x-auto">
           {TABS.map((tab) => {
             const active = activeTab === tab.id;
             const count =
@@ -1157,12 +1180,13 @@ export default function Dashboard({
                 key={tab.id}
                 type="button"
                 onClick={() => navigateToTab(tab.id)}
-                className={`px-4 py-2 text-xs font-bold whitespace-nowrap rounded-xl transition-all cursor-pointer flex items-center gap-2 ${
+                className={`px-3.5 py-2 text-xs font-bold whitespace-nowrap rounded-xl transition-all duration-200 cursor-pointer flex items-center gap-1.5 ${
                   active
-                    ? "bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md shadow-indigo-500/25"
+                    ? "bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-600 text-white shadow-md shadow-indigo-500/30 scale-[1.01]"
                     : "text-slate-600 hover:text-slate-950 hover:bg-slate-100"
                 }`}
               >
+                <span className="text-[11px] opacity-90">{tabIcons[tab.id] || ""}</span>
                 <span>{tab.label}</span>
                 {count !== null && (
                   <span
@@ -1199,16 +1223,43 @@ export default function Dashboard({
 
       {/* Global Search & Filters Console */}
       <section className="px-4 pt-3">
-        <div className="bg-white/90 backdrop-blur border border-slate-200/80 rounded-2xl p-3.5 shadow-sm flex flex-col gap-2.5">
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search STA, Lot, Inspection No., Issue, RMI, YP, Part, Machine..."
-              className="flex-1 min-w-[220px] text-xs border border-slate-300 rounded-md px-3 py-1.5 outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-300"
-            />
-            <div className="flex items-center gap-1 flex-wrap">
+        <div className="bg-gradient-to-br from-white via-white to-indigo-50/50 backdrop-blur border border-indigo-100 rounded-2xl p-4 shadow-md shadow-indigo-950/5 flex flex-col gap-3">
+          {/* Top Search Row */}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative flex-1 min-w-[240px]">
+              <svg
+                className="w-4 h-4 text-indigo-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <circle cx="11" cy="11" r="7" />
+                <path d="M21 21l-4.35-4.35" />
+              </svg>
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search STA, Lot, Inspection No., Issue, RMI, YP, Part, Machine..."
+                className="w-full text-xs font-medium bg-slate-50/80 focus:bg-white border border-slate-200 focus:border-indigo-500 rounded-xl pl-9 pr-8 py-2.5 outline-none focus:ring-2 focus:ring-indigo-200 transition-all placeholder:text-slate-400"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch("")}
+                  aria-label="Clear search"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 w-5 h-5 inline-flex items-center justify-center rounded-full bg-slate-200 hover:bg-rose-500 text-slate-600 hover:text-white text-xs font-bold cursor-pointer transition-colors"
+                >
+                  &times;
+                </button>
+              )}
+            </div>
+
+            {/* Segmented Date Presets */}
+            <div className="inline-flex items-center gap-0.5 p-1 rounded-xl bg-slate-100 border border-slate-200/80 flex-wrap">
               {[
                 ["all", "All Time"],
                 ["today", "Today"],
@@ -1226,130 +1277,177 @@ export default function Dashboard({
                       setToDate("");
                     }
                   }}
-                  className={`text-[11px] font-semibold px-2.5 py-1 rounded-md border cursor-pointer ${
+                  className={`text-[11px] font-bold px-2.5 py-1.5 rounded-lg cursor-pointer transition-all ${
                     datePreset === id
-                      ? "bg-slate-900 border-slate-900 text-white"
-                      : "bg-white border-slate-300 text-slate-700 hover:bg-slate-50"
+                      ? "bg-gradient-to-r from-slate-900 to-indigo-900 text-white shadow-sm"
+                      : "text-slate-600 hover:text-slate-950 hover:bg-white/80"
                   }`}
                 >
                   {label}
                 </button>
               ))}
             </div>
+
             <button
               type="button"
               onClick={() => setShowOnlyIssues((prev) => !prev)}
-              className={`text-[11px] font-bold px-2.5 py-1 rounded-md border cursor-pointer transition-colors whitespace-nowrap ${
+              className={`text-[11px] font-extrabold px-3 py-2 rounded-xl border cursor-pointer transition-all whitespace-nowrap flex items-center gap-1.5 ${
                 showOnlyIssues
-                  ? "bg-rose-600 border-rose-600 text-white shadow-sm"
-                  : "bg-rose-50 border-rose-300 text-rose-800 hover:bg-rose-100"
+                  ? "bg-gradient-to-r from-rose-600 to-pink-600 border-rose-600 text-white shadow-md shadow-rose-500/25"
+                  : "bg-rose-50 border-rose-200 text-rose-700 hover:bg-rose-100"
               }`}
               title="Filter to show only reports with Out-of-Spec cells or Not OK status"
             >
-              {showOnlyIssues ? "\u2713 Issues Only" : "Show Only Issues"}
-              {!showOnlyIssues && stats.issueReportsCount > 0 && (
-                <span className="ml-1.5 px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[9.5px] font-extrabold tabular-nums">
+              <span>{showOnlyIssues ? "\u2713 Issues Only" : "Issues Only"}</span>
+              {stats.issueReportsCount > 0 && (
+                <span
+                  className={`px-1.5 py-0.5 rounded-full text-[9.5px] font-black tabular-nums ${
+                    showOnlyIssues ? "bg-white/25 text-white" : "bg-rose-600 text-white"
+                  }`}
+                >
                   {stats.issueReportsCount}
                 </span>
               )}
             </button>
+
             <button
               type="button"
               onClick={resetFilters}
-              className="text-[11px] font-bold px-2.5 py-1 rounded-md border border-slate-300 text-slate-600 hover:bg-slate-100 cursor-pointer"
+              className="text-[11px] font-bold px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-900 text-slate-600 hover:text-white cursor-pointer transition-all"
             >
               Reset
             </button>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
-            <input
-              type="date"
-              value={fromDate}
-              onChange={(e) => {
-                setDatePreset("custom");
-                setFromDate(e.target.value);
-              }}
-              aria-label="From date"
-              className="text-[11px] border border-slate-300 rounded px-2 py-1 outline-none focus:border-blue-500"
-            />
-            <input
-              type="date"
-              value={toDate}
-              onChange={(e) => {
-                setDatePreset("custom");
-                setToDate(e.target.value);
-              }}
-              aria-label="To date"
-              className="text-[11px] border border-slate-300 rounded px-2 py-1 outline-none focus:border-blue-500"
-            />
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="text-[11px] border border-slate-300 rounded px-2 py-1 bg-white outline-none focus:border-blue-500"
-            >
-              <option value="ALL">All Status</option>
-              <option value="SETTING OK">Setting OK</option>
-              <option value="NOT OK">Not OK</option>
-              <option value="COMPLETED">Completed</option>
-              <option value="IN_PROGRESS">In Progress</option>
-            </select>
-            <select
-              value={machineFilter}
-              onChange={(e) => setMachineFilter(e.target.value)}
-              className="text-[11px] border border-slate-300 rounded px-2 py-1 bg-white outline-none focus:border-blue-500"
-            >
-              <option value="ALL">All Machines</option>
-              {filterOptions.machines.map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
-            <select
-              value={operationFilter}
-              onChange={(e) => setOperationFilter(e.target.value)}
-              className="text-[11px] border border-slate-300 rounded px-2 py-1 bg-white outline-none focus:border-blue-500"
-            >
-              <option value="ALL">All Operations</option>
-              {filterOptions.operations.map((op) => (
-                <option key={op} value={op}>
-                  {op}
-                </option>
-              ))}
-            </select>
-            <select
-              value={processFilter}
-              onChange={(e) => setProcessFilter(e.target.value)}
-              className="text-[11px] border border-slate-300 rounded px-2 py-1 bg-white outline-none focus:border-blue-500"
-            >
-              <option value="ALL">All Process</option>
-              <option value="Initial supply">Initial supply</option>
-              <option value="Production">Production</option>
-            </select>
-            <select
-              value={inspectorFilter}
-              onChange={(e) => setInspectorFilter(e.target.value)}
-              className="text-[11px] border border-slate-300 rounded px-2 py-1 bg-white outline-none focus:border-blue-500"
-            >
-              <option value="ALL">All Q.A. Inspectors</option>
-              {filterOptions.inspectors.map((n) => (
-                <option key={n} value={n}>
-                  {n}
-                </option>
-              ))}
-            </select>
-            <select
-              value={change4MFilter}
-              onChange={(e) => setChange4MFilter(e.target.value)}
-              className="text-[11px] border border-slate-300 rounded px-2 py-1 bg-white outline-none focus:border-blue-500"
-            >
-              <option value="ALL">All 4M</option>
-              <option value="1">1. Man</option>
-              <option value="2">2. Machine</option>
-              <option value="3">3. Material</option>
-              <option value="4">4. Method</option>
-            </select>
+          {/* Labeled Filter Grid */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 pt-2 border-t border-slate-100">
+            <label className="flex flex-col gap-0.5">
+              <span className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400 px-1">
+                From Date
+              </span>
+              <input
+                type="date"
+                value={fromDate}
+                onChange={(e) => {
+                  setDatePreset("custom");
+                  setFromDate(e.target.value);
+                }}
+                aria-label="From date"
+                className="text-[11px] font-semibold text-slate-800 bg-slate-50/70 focus:bg-white border border-slate-200 focus:border-indigo-500 rounded-lg px-2 py-1.5 outline-none focus:ring-2 focus:ring-indigo-100 transition-all"
+              />
+            </label>
+            <label className="flex flex-col gap-0.5">
+              <span className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400 px-1">
+                To Date
+              </span>
+              <input
+                type="date"
+                value={toDate}
+                onChange={(e) => {
+                  setDatePreset("custom");
+                  setToDate(e.target.value);
+                }}
+                aria-label="To date"
+                className="text-[11px] font-semibold text-slate-800 bg-slate-50/70 focus:bg-white border border-slate-200 focus:border-indigo-500 rounded-lg px-2 py-1.5 outline-none focus:ring-2 focus:ring-indigo-100 transition-all"
+              />
+            </label>
+            <label className="flex flex-col gap-0.5">
+              <span className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400 px-1">
+                Status
+              </span>
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="text-[11px] font-semibold text-slate-800 bg-slate-50/70 focus:bg-white border border-slate-200 focus:border-indigo-500 rounded-lg px-2 py-1.5 outline-none focus:ring-2 focus:ring-indigo-100 transition-all cursor-pointer"
+              >
+                <option value="ALL">All Status</option>
+                <option value="SETTING OK">Setting OK</option>
+                <option value="NOT OK">Not OK</option>
+                <option value="COMPLETED">Completed</option>
+                <option value="IN_PROGRESS">In Progress</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-0.5">
+              <span className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400 px-1">
+                Machine
+              </span>
+              <select
+                value={machineFilter}
+                onChange={(e) => setMachineFilter(e.target.value)}
+                className="text-[11px] font-semibold text-slate-800 bg-slate-50/70 focus:bg-white border border-slate-200 focus:border-indigo-500 rounded-lg px-2 py-1.5 outline-none focus:ring-2 focus:ring-indigo-100 transition-all cursor-pointer"
+              >
+                <option value="ALL">All Machines</option>
+                {filterOptions.machines.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex flex-col gap-0.5">
+              <span className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400 px-1">
+                Operation
+              </span>
+              <select
+                value={operationFilter}
+                onChange={(e) => setOperationFilter(e.target.value)}
+                className="text-[11px] font-semibold text-slate-800 bg-slate-50/70 focus:bg-white border border-slate-200 focus:border-indigo-500 rounded-lg px-2 py-1.5 outline-none focus:ring-2 focus:ring-indigo-100 transition-all cursor-pointer"
+              >
+                <option value="ALL">All Operations</option>
+                {filterOptions.operations.map((op) => (
+                  <option key={op} value={op}>
+                    {op}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex flex-col gap-0.5">
+              <span className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400 px-1">
+                Process
+              </span>
+              <select
+                value={processFilter}
+                onChange={(e) => setProcessFilter(e.target.value)}
+                className="text-[11px] font-semibold text-slate-800 bg-slate-50/70 focus:bg-white border border-slate-200 focus:border-indigo-500 rounded-lg px-2 py-1.5 outline-none focus:ring-2 focus:ring-indigo-100 transition-all cursor-pointer"
+              >
+                <option value="ALL">All Process</option>
+                <option value="Initial supply">Initial supply</option>
+                <option value="Production">Production</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-0.5">
+              <span className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400 px-1">
+                Q.A. Inspector
+              </span>
+              <select
+                value={inspectorFilter}
+                onChange={(e) => setInspectorFilter(e.target.value)}
+                className="text-[11px] font-semibold text-slate-800 bg-slate-50/70 focus:bg-white border border-slate-200 focus:border-indigo-500 rounded-lg px-2 py-1.5 outline-none focus:ring-2 focus:ring-indigo-100 transition-all cursor-pointer"
+              >
+                <option value="ALL">All Q.A. Inspectors</option>
+                {filterOptions.inspectors.map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="flex flex-col gap-0.5">
+              <span className="text-[9px] font-extrabold uppercase tracking-wider text-slate-400 px-1">
+                4M Change
+              </span>
+              <select
+                value={change4MFilter}
+                onChange={(e) => setChange4MFilter(e.target.value)}
+                className="text-[11px] font-semibold text-slate-800 bg-slate-50/70 focus:bg-white border border-slate-200 focus:border-indigo-500 rounded-lg px-2 py-1.5 outline-none focus:ring-2 focus:ring-indigo-100 transition-all cursor-pointer"
+              >
+                <option value="ALL">All 4M</option>
+                <option value="1">1. Man</option>
+                <option value="2">2. Machine</option>
+                <option value="3">3. Material</option>
+                <option value="4">4. Method</option>
+              </select>
+            </label>
           </div>
         </div>
       </section>
@@ -1359,6 +1457,74 @@ export default function Dashboard({
         {/* TAB 1: OVERVIEW */}
         {activeTab === "overview" && (
           <div className="space-y-4">
+            {/* Dynamic Hero Banner */}
+            <div className="relative overflow-hidden rounded-2xl bg-gradient-to-r from-slate-900 via-indigo-950 to-blue-950 text-white p-5 shadow-lg border border-indigo-500/20">
+              <div className="pointer-events-none absolute -right-12 -top-12 w-56 h-56 rounded-full bg-cyan-500/20 blur-3xl" />
+              <div className="pointer-events-none absolute left-1/3 -bottom-16 w-64 h-40 rounded-full bg-violet-500/20 blur-3xl" />
+              <div className="relative flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <div className="text-[11px] font-bold uppercase tracking-widest text-cyan-300">
+                    {greeting} &bull; {todayReadable}
+                  </div>
+                  <h2 className="text-xl sm:text-2xl font-black tracking-tight">
+                    Production Quality Overview
+                  </h2>
+                  <p className="text-xs text-indigo-200/90 max-w-xl">
+                    Real-time visibility across <b className="text-white">{stats.totalRecords}</b> records,{" "}
+                    <b className="text-cyan-300">{activeLotsList.length}</b> active lots, and{" "}
+                    <b className="text-emerald-300">{stats.passRate}%</b> judgement pass rate.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => navigateToTab("tracking")}
+                    className="text-xs font-bold px-3.5 py-2 rounded-xl bg-white text-slate-950 hover:bg-cyan-50 shadow-sm cursor-pointer transition-all"
+                  >
+                    &#x25CE; Open Tracking
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigateToTab("settings")}
+                    className="text-xs font-bold px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white border border-white/20 cursor-pointer transition-all"
+                  >
+                    Setting History
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveLotQuery("");
+                      setShowActiveLotsModal(true);
+                    }}
+                    className="text-xs font-bold px-3.5 py-2 rounded-xl bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-white shadow-sm cursor-pointer transition-all"
+                  >
+                    Active Lots ({activeLotsList.length})
+                  </button>
+                </div>
+              </div>
+
+              {/* Overall Quality Health Bar */}
+              <div className="relative mt-4 pt-3 border-t border-white/10 flex flex-col gap-1.5">
+                <div className="flex items-center justify-between text-[11px] font-bold">
+                  <span className="text-indigo-200">Overall Report Health (All OK vs Issues)</span>
+                  <span className="text-emerald-300 tabular-nums">{okHealthPct}% Healthy</span>
+                </div>
+                <div className="w-full h-2.5 rounded-full bg-white/10 overflow-hidden flex">
+                  <div
+                    className="h-full bg-gradient-to-r from-emerald-400 to-cyan-400 transition-all duration-500"
+                    style={{ width: `${okHealthPct}%` }}
+                  />
+                  {okHealthPct < 100 && (
+                    <div
+                      className="h-full bg-gradient-to-r from-orange-400 to-rose-500 transition-all duration-500"
+                      style={{ width: `${100 - okHealthPct}%` }}
+                    />
+                  )}
+                </div>
+              </div>
+            </div>
+
             {/* Quality Head KPI Summary Cards */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
               {[
